@@ -1,7 +1,8 @@
 //! Static expansion of the standard record macro. Keep every selection on
 //! its actual identifier and leave computed names and splats opaque.
 use super::{
-    Document, Index, Node, Parameter, ParameterKind, Summary, declared_type, literal_type, mixins,
+    Document, Index, Node, Parameter, ParameterKind, Summary, ancestors, declared_type,
+    literal_type,
 };
 use crate::DeclarationKind;
 
@@ -123,8 +124,7 @@ impl Index {
             .child_by_field_name("block")
             .and_then(|b| b.child_by_field_name("body"))
         {
-            self.declarations[pos].includes = mixins(&self.paths, doc, body, "include");
-            self.declarations[pos].extends = mixins(&self.paths, doc, body, "extend").into();
+            self.declarations[pos].ancestors = ancestors(&self.paths, doc, None, Some(body));
             self.visit(doc, body, &scope);
         }
         self.declarations[pos].descendants = self.declarations.len() - pos - 1;

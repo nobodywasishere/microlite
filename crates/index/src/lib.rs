@@ -335,6 +335,15 @@ pub enum DeclarationKind {
     Struct,
 }
 
+// Most declarations have no ancestors. Allocate the lists only for
+// declarations that contribute a superclass or a mixin.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct Ancestors {
+    superclass: Option<PathId>,
+    includes: Vec<PathId>,
+    extends: Vec<PathId>,
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Declaration {
     form: Form,
@@ -360,7 +369,7 @@ pub struct Declaration {
     pub lazy_field: Option<LazyField>,
     pub implicit_enum_method: bool,
     pub literal_enum: bool,
-    extends: Box<[PathId]>,
+    ancestors: Option<Box<Ancestors>>,
     pub signature: String,
     // Insertion point for inferred types in method and constant signatures,
     // relative to the signature and before any forall clause.
@@ -373,8 +382,6 @@ pub struct Declaration {
     pub block_inputs_limited: bool,
     pub macro_scope: Option<Box<macros::MacroScope>>,
     pub parameters: Vec<Parameter>,
-    superclass: Option<PathId>,
-    includes: Vec<PathId>,
     pub ty: Option<Summary>,
     /// A limit truncated the return or initializer. An absent summary alone
     /// can simply mean there was no body or its shape was unsupported.
@@ -493,13 +500,15 @@ impl Declaration {
             for ty in self.parameters.iter_mut().filter_map(|p| p.ty.as_mut()) {
                 ty.rebind(paths);
             }
-            for id in self
-                .superclass
-                .iter_mut()
-                .chain(&mut self.includes)
-                .chain(&mut self.extends)
-            {
-                *id = paths.intern(self.paths.resolve(*id));
+            if let Some(a) = &mut self.ancestors {
+                for id in a
+                    .superclass
+                    .iter_mut()
+                    .chain(&mut a.includes)
+                    .chain(&mut a.extends)
+                {
+                    *id = paths.intern(self.paths.resolve(*id));
+                }
             }
             if let Some(summary) = &mut self.ty {
                 summary.rebind(paths);
@@ -514,23 +523,27 @@ impl Declaration {
     }
 
     pub fn superclass(&self) -> Option<&str> {
-        self.superclass.map(|id| self.paths.resolve(id))
+        self.ancestors
+            .as_ref()?
+            .superclass
+            .map(|id| self.paths.resolve(id))
     }
 
     pub fn mixins(&self, class: bool) -> impl Iterator<Item = &str> {
-        let modules: &[PathId] = if class { &self.extends } else { &self.includes };
-        modules.iter().map(|&id| self.paths.resolve(id))
+        self.ancestors
+            .iter()
+            .flat_map(move |a| if class { &a.extends } else { &a.includes })
+            .map(|&id| self.paths.resolve(id))
     }
 
     pub fn add_mixin(&mut self, name: &str, class: bool) {
-        let id = self.paths.intern(name);
-        if class {
-            let mut modules = std::mem::take(&mut self.extends).into_vec();
-            modules.push(id);
-            self.extends = modules.into();
+        let a = self.ancestors.get_or_insert_default();
+        let modules = if class {
+            &mut a.extends
         } else {
-            self.includes.push(id);
-        }
+            &mut a.includes
+        };
+        modules.push(self.paths.intern(name));
     }
 
     pub fn is_abstract(&self) -> bool {
@@ -660,16 +673,33 @@ pub fn declared_spelling<'a>(doc: &'a Document, node: Node) -> Option<&'a str> {
     Some(traced_type!(&doc.text[first.start_byte()..end.end_byte()]))
 }
 
-fn mixins(paths: &Interner, doc: &Document, body: Node, kind: &str) -> Vec<PathId> {
-    body.named_children(&mut body.walk())
-        .filter(|n| n.kind() == kind)
-        .filter_map(|n| n.named_child(0))
-        .filter(|n| {
-            matches!(n.kind(), "constant" | "generic_instance_type")
-                || kind == "extend" && n.kind() == "self"
-        })
-        .map(|ty| paths.intern(doc.source(ty)))
-        .collect()
+fn ancestors(
+    paths: &Interner,
+    doc: &Document,
+    superclass: Option<Node>,
+    body: Option<Node>,
+) -> Option<Box<Ancestors>> {
+    let mut result = Ancestors {
+        superclass: superclass.map(|ty| paths.intern(doc.source(ty))),
+        ..Default::default()
+    };
+    if let Some(body) = body {
+        for child in body.named_children(&mut body.walk()) {
+            let modules = match child.kind() {
+                "include" => &mut result.includes,
+                "extend" => &mut result.extends,
+                _ => continue,
+            };
+            if let Some(ty) = child.named_child(0)
+                && (matches!(ty.kind(), "constant" | "generic_instance_type")
+                    || child.kind() == "extend" && ty.kind() == "self")
+            {
+                modules.push(paths.intern(doc.source(ty)));
+            }
+        }
+    }
+    (result.superclass.is_some() || !result.includes.is_empty() || !result.extends.is_empty())
+        .then(|| Box::new(result))
 }
 
 pub fn default_value(param: Node) -> Option<Node> {
@@ -2219,17 +2249,12 @@ impl Index {
             (doc.source(id), doc.span(id))
         };
         let name = alias.unwrap_or(name);
-        let type_name = |ty: Node| self.paths.intern(doc.source(ty));
-        let mixins = |kind| {
-            body.filter(|_| {
-                matches!(
-                    node.kind(),
-                    "class_def" | "struct_def" | "module_def" | "enum_def"
-                )
-            })
-            .map(|body| mixins(&self.paths, doc, body, kind))
-            .unwrap_or_default()
-        };
+        let type_body = body.filter(|_| {
+            matches!(
+                node.kind(),
+                "class_def" | "struct_def" | "module_def" | "enum_def"
+            )
+        });
         // Crystal's :ditto: copies the preceding documentation, optionally
         // appending a paragraph. A copied comment does not replace the original.
         let (mut docs, mut nodoc) = doc_comment(doc, full);
@@ -2334,9 +2359,12 @@ impl Index {
             },
             start: full.start_byte(),
             saved,
-            superclass: node.child_by_field_name("superclass").map(type_name),
-            includes: mixins("include"),
-            extends: mixins("extend").into(),
+            ancestors: ancestors(
+                &self.paths,
+                doc,
+                node.child_by_field_name("superclass"),
+                type_body,
+            ),
             name: name.to_string(),
             paths: self.paths.clone(),
             owner: match class.map(|n| doc.source(n)) {

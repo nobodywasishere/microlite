@@ -400,9 +400,7 @@ impl Index {
             if d.macro_origin == Some(super::MacroOrigin::Provisional) {
                 d.macro_origin = old.macro_origin;
             }
-            d.includes = std::mem::take(&mut old.includes);
-            d.extends = std::mem::take(&mut old.extends);
-            d.superclass = old.superclass.take();
+            d.ancestors = old.ancestors.take();
         }
         *self = refreshed;
         Some(())
@@ -553,16 +551,13 @@ impl Index {
                 }
                 // A reopening or a more complete expansion of an indexed
                 // type can add ancestors without adding a second symbol.
-                if d.is_type() {
-                    if old.superclass.is_none() {
-                        old.superclass = d.superclass;
-                    }
-                    old.includes.extend(d.includes);
-                    if !d.extends.is_empty() {
-                        let mut modules = std::mem::take(&mut old.extends).into_vec();
-                        modules.extend(d.extends.into_vec());
-                        old.extends = modules.into();
-                    }
+                if d.is_type()
+                    && let Some(extra) = d.ancestors
+                {
+                    let ancestors = old.ancestors.get_or_insert_default();
+                    ancestors.superclass = ancestors.superclass.or(extra.superclass);
+                    ancestors.includes.extend(extra.includes);
+                    ancestors.extends.extend(extra.extends);
                 }
                 if old.generated && old.start == start && old.range == old.selection {
                     old.range = map.project(d.range);
