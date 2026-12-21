@@ -37,7 +37,7 @@ impl AnalysisHost {
                         self.workspace
                             .disk
                             .get(uri)
-                            .map(|index| (uri, index, false))
+                            .map(|index| (uri, &**index, false))
                     }),
             );
         let mut matches = Vec::new();

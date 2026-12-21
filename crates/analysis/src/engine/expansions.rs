@@ -93,6 +93,7 @@ impl AnalysisHost {
                 .workspace
                 .disk
                 .get(uri)
+                .map(|index| &**index)
                 .into_iter()
                 .chain([&file.index])
                 .any(|idx| idx.declarations.iter().any(|d| d.macro_scope.is_some()))

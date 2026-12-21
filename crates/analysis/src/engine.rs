@@ -19,7 +19,7 @@ pub use references::{FileEdits, Rename};
 mod sync;
 mod view;
 use crate::occurrences::{Source, Spellings};
-use crate::world::{MethodEvidence, OpenFile, Scope, SearchGraphs, Snapshot};
+use crate::world::{DiskIndex, MethodEvidence, OpenFile, Scope, SearchGraphs, Snapshot};
 use crate::{
     analysis::Ctx,
     document::Document,
@@ -118,7 +118,8 @@ struct Workspace {
     sources: BTreeMap<String, Source>,
     spellings: Spellings,
     index_state: IndexState,
-    disk: BTreeMap<String, Index>,
+    disk: BTreeMap<String, DiskIndex>,
+    sdk_config: Option<std::sync::Arc<(Vec<Project>, crate::target::Target)>>,
     stdlib_root: Option<String>,
     open: BTreeMap<String, OpenFile>,
 }
@@ -137,7 +138,7 @@ impl Workspace {
             .or_else(|| {
                 self.disk
                     .get_key_value(path)
-                    .map(|(uri, index)| (uri.as_str(), index))
+                    .map(|(uri, index)| (uri.as_str(), &**index))
             })
     }
 }
@@ -154,6 +155,7 @@ impl Default for Workspace {
             spellings: Spellings::default(),
             index_state: IndexState::Ready,
             disk: BTreeMap::new(),
+            sdk_config: None,
             stdlib_root: None,
             open: BTreeMap::new(),
         }
@@ -224,8 +226,29 @@ impl AnalysisHost {
         self.workspace.sdk_cache = Some(IndexCache::load(bytes));
     }
 
+    pub fn sdk_cache_ready(&self) -> bool {
+        self.workspace.sdk_cache.is_some()
+            && self.workspace.index_state == IndexState::Ready
+            && self.programs.graph_cache.is_none()
+    }
+
+    pub fn defer_sdk(&mut self) {
+        self.workspace.sdk_config = Some(std::sync::Arc::new((
+            self.programs.projects.clone(),
+            self.programs.default_target.clone(),
+        )));
+    }
+
     pub fn finish_sdk_cache(&mut self) -> Option<Vec<u8>> {
-        self.workspace.sdk_cache.take()?.finish()
+        let mut cache = self.workspace.sdk_cache.take()?;
+        for entry in self.workspace.disk.values() {
+            if let DiskIndex::Deferred(lazy) = entry
+                && let Some((index, Some(key))) = std::sync::LazyLock::get(lazy)
+            {
+                cache.record(*key, index, &());
+            }
+        }
+        cache.finish()
     }
 
     pub fn load_project_cache(&mut self, bytes: &[u8]) {
@@ -249,6 +272,7 @@ impl AnalysisHost {
     }
 
     pub fn finish_indexing(&mut self, complete: bool) {
+        self.workspace.sdk_config = None;
         if self.workspace.index_state == IndexState::Scanning {
             self.invalidate(ChangeSet::Indexing);
         }
@@ -964,7 +988,7 @@ mod expression_cache;
 
 #[cfg(feature = "test-probes")]
 impl AnalysisHost {
-    pub fn disk_indexes(&self) -> &BTreeMap<String, Index> {
+    pub fn disk_indexes(&self) -> &BTreeMap<String, DiskIndex> {
         &self.workspace.disk
     }
     pub fn reference_cache_empty(&self) -> bool {

@@ -187,6 +187,50 @@ impl AnalysisHost {
                         Some((index, Some(source)))
                     }
                 });
+                if sdk && self.workspace.stdlib_root.is_none() {
+                    // A nested file can arrive first. Hosts know the root,
+                    // older clients only sent the original core files.
+                    self.workspace.stdlib_root = root
+                        .map(|root| format!("{}/", root.trim_end_matches('/')))
+                        .filter(|root| uri.starts_with(root))
+                        .or_else(|| {
+                            include_str!("../../../../stdlib.txt")
+                                .lines()
+                                .find_map(|name| {
+                                    uri.strip_suffix(name)
+                                        .filter(|s| s.ends_with('/'))
+                                        .map(str::to_owned)
+                                })
+                        });
+                }
+                // Capture the scan snapshot. An unused SDK file needs neither
+                // a syntax tree nor declarations until a program imports it.
+                if sdk
+                    && !macro_sdk
+                    && !template
+                    && cached.is_none()
+                    && self.workspace.index_state == IndexState::Scanning
+                    && let Some(config) = self.workspace.sdk_config.clone()
+                {
+                    let paths = self.workspace.paths.clone();
+                    let text = text.to_owned();
+                    let lazy = DiskIndex::Deferred(std::sync::LazyLock::new(Box::new(move || {
+                        let doc = Document::new(&mut crate::parser(), text, 0);
+                        let mut index = Project::collect(&paths, &config.0, &config.1, &doc);
+                        index.source_key = key;
+                        let cache_key = keys.map(|(plain, scoped)| {
+                            if IndexCache::target_independent(&doc) {
+                                plain
+                            } else {
+                                scoped
+                            }
+                        });
+                        (Box::new(index), cache_key)
+                    })));
+                    self.workspace.disk.insert(uri.into(), lazy);
+                    self.invalidate(ChangeSet::Disk { uri, sdk, current });
+                    return;
+                }
                 let (mut index, source) = cached.unwrap_or_else(|| {
                     // A matching save already has an index for these exact bytes.
                     // Reuse its limit flags too. Recovery and language changes
@@ -246,29 +290,15 @@ impl AnalysisHost {
                     (index, source)
                 });
                 index.source_key = key;
-                self.workspace.disk.insert(uri.into(), index);
+                self.workspace
+                    .disk
+                    .insert(uri.into(), DiskIndex::Ready(Box::new(index)));
                 if let Some(source) = source {
                     if let Some(old) = self.workspace.sources.get(uri) {
                         self.workspace.spellings.remove(uri, old);
                     }
                     self.workspace.spellings.insert(uri, &source);
                     self.workspace.sources.insert(uri.to_owned(), source);
-                }
-                if sdk && self.workspace.stdlib_root.is_none() {
-                    // A nested file can arrive first. Hosts know the root,
-                    // older clients only sent the original core files.
-                    self.workspace.stdlib_root = root
-                        .map(|root| format!("{}/", root.trim_end_matches('/')))
-                        .filter(|root| uri.starts_with(root))
-                        .or_else(|| {
-                            include_str!("../../../../stdlib.txt")
-                                .lines()
-                                .find_map(|name| {
-                                    uri.strip_suffix(name)
-                                        .filter(|s| s.ends_with('/'))
-                                        .map(str::to_owned)
-                                })
-                        });
                 }
             }
             None => {
@@ -347,7 +377,7 @@ impl AnalysisHost {
         // The overlay needs its own syntax tree, but declarations contain
         // source spans, not tree IDs. Reuse the unexpanded disk index only
         // for identical bytes and language, with no recovery or target reads.
-        let disk = saved.then(|| &self.workspace.disk[uri]);
+        let disk = saved.then(|| &*self.workspace.disk[uri]);
         let mut index = if let Some(index) = disk
             && !index.incomplete
             && doc.complete_root().is_some()
@@ -370,11 +400,11 @@ impl AnalysisHost {
         // Only a file that is new to every program resets them all.
         let saved_index = changed
             .then(|| {
-                self.workspace
-                    .open
+                self.workspace.open.get(uri).map(|f| &f.index).or(self
+                    .workspace
+                    .disk
                     .get(uri)
-                    .map(|f| &f.index)
-                    .or(self.workspace.disk.get(uri))
+                    .map(|index| &**index))
             })
             .flatten()
             .cloned();
@@ -454,7 +484,7 @@ impl AnalysisHost {
         if changed && let Some(saved) = self.workspace.disk.get(uri) {
             // Closing an unsaved buffer edits the file back to its saved
             // declarations. Then the saved document replaces the overlay.
-            let mut saved = saved.clone();
+            let mut saved = (**saved).clone();
             self.invalidate(ChangeSet::Edit(uri, &mut saved, None));
             self.workspace.open.remove(uri);
             self.invalidate(ChangeSet::Overlay {

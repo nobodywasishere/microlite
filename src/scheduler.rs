@@ -380,6 +380,7 @@ impl<W: Write> Scheduler<W> {
                     pending = files(roots).peekable();
                     if stdlib.peek().is_some() {
                         super::cache::load_sdk(&mut self.server);
+                        self.server.defer_sdk();
                     }
                     continue;
                 }
@@ -569,7 +570,9 @@ impl<W: Write> Scheduler<W> {
         self.indicator
             .update(&mut self.output, self.indexed, indexing)?;
         if !indexing && let Some(complete) = self.scan_ok.take() {
-            super::cache::save_sdk(&mut self.server, complete);
+            if !complete {
+                self.server.discard_index_caches();
+            }
             super::cache::save_project(&mut self.server, self.project_cache.as_deref(), complete);
             self.server.finish_indexing(complete);
             // Offline benchmarks supply a snapshot at launch. Only install it
@@ -853,6 +856,9 @@ impl<W: Write> Scheduler<W> {
                 }
             }
             write_message(&mut self.output, &response)?;
+        }
+        if self.server.sdk_cache_ready() {
+            super::cache::save_sdk(&mut self.server, true);
         }
         super::cache::save_graph(&mut self.server, self.project_cache.as_deref());
         Ok(())

@@ -45,11 +45,31 @@ impl OpenFile {
     }
 }
 
+type LoadedSdk = (Box<Index>, Option<u64>);
+type LazySdk = std::sync::LazyLock<LoadedSdk, Box<dyn FnOnce() -> LoadedSdk + Send + Sync>>;
+
+// Unused SDK files keep their scan-time bytes. Loading one never reads
+// the filesystem again or changes the set of paths visible to a query.
+pub enum DiskIndex {
+    Ready(Box<Index>),
+    Deferred(LazySdk),
+}
+
+impl std::ops::Deref for DiskIndex {
+    type Target = Index;
+    fn deref(&self) -> &Index {
+        match self {
+            Self::Ready(index) => index,
+            Self::Deferred(index) => &index.0,
+        }
+    }
+}
+
 // Borrow the overlay and the workspace together for one immutable query.
 // No document, index or project list is copied when taking a snapshot.
 pub struct Snapshot<'a> {
     pub open: &'a BTreeMap<String, OpenFile>,
-    pub disk: &'a BTreeMap<String, Index>,
+    pub disk: &'a BTreeMap<String, DiskIndex>,
     pub sources: &'a BTreeMap<String, Source>,
     pub spellings: &'a Spellings,
     pub projects: &'a [Project],
@@ -63,6 +83,7 @@ impl Snapshot<'_> {
         self.disk
             .iter()
             .filter(|(key, _)| !self.open.contains_key(*key))
+            .map(|(key, entry)| (key, &**entry))
             .chain(self.open.iter().map(|(key, f)| (key, &f.index)))
             .filter(|(uri, index)| {
                 !index.template_origins.is_empty()

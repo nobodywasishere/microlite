@@ -36,6 +36,7 @@ impl ProjectImports for Index {
     }
 }
 
+#[derive(Clone)]
 pub struct Project {
     pub root: String,
     programs: Vec<Program>,
@@ -43,6 +44,7 @@ pub struct Project {
     active: usize,
 }
 
+#[derive(Clone)]
 pub struct Program {
     // Stable across switches. Several programs may use the same source path.
     id: usize,
