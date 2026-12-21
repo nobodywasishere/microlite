@@ -22,4 +22,4 @@ pub use engine::inspection::{
     SymbolInfo, SymbolKind,
 };
 pub use microlite_ide::calls;
-pub use microlite_semantics::analysis::Location;
+pub use microlite_semantics::analysis::{Location, TypeSource};

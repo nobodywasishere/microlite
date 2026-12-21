@@ -65,20 +65,30 @@ impl Location {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeSource {
+    Declared,
+    Inferred,
+    Macro,
+    Specialization,
+    Unknown,
+}
+
 /// A type under the active program, before compact display formatting.
 /// An example specialization is useful for navigation but is not a
 /// declaration-site restriction.
 pub struct TypeEvidence {
     pub ty: TypeRef,
-    pub in_macro: bool,
+    pub source: TypeSource,
     pub specialization: Option<String>,
 }
 
 impl TypeEvidence {
-    fn new(ty: TypeRef, in_macro: bool) -> Self {
+    fn new(ty: TypeRef, source: TypeSource) -> Self {
         Self {
             ty,
-            in_macro,
+            source,
             specialization: None,
         }
     }
@@ -1655,7 +1665,7 @@ impl<'a> Ctx<'a> {
     // here would discard its receiver, arguments and selected overload.
     pub fn type_at(&self, byte: usize) -> Option<(String, bool)> {
         self.resolve_type_at(byte)
-            .map(|e| (e.ty.to_string(), e.in_macro))
+            .map(|e| (e.ty.to_string(), e.source == TypeSource::Macro))
     }
 
     pub fn type_evidence_at(&self, byte: usize) -> Outcome<Option<TypeEvidence>> {
@@ -1688,12 +1698,12 @@ impl<'a> Ctx<'a> {
         if node.kind() == "constant" {
             let path = self.path_at(node, byte);
             if in_macro && self.macro_kind_position(node) {
-                return Some(TypeEvidence::new(self.paths.typed(path), true));
+                return Some(TypeEvidence::new(self.paths.typed(path), TypeSource::Macro));
             }
             if path != self.doc.source(node) {
                 return Some(TypeEvidence::new(
                     self.paths.typed(&self.resolve_type(node, path)),
-                    false,
+                    TypeSource::Inferred,
                 ));
             }
         }
@@ -1701,11 +1711,13 @@ impl<'a> Ctx<'a> {
             matches!(p.kind(), "method_def" | "abstract_method_def" | "fun_def")
                 && p.child_by_field_name("name") == Some(node)
         }) {
-            let ty = match declared_spelling(self.doc, def) {
-                Some(ty) => self.paths.typed(&self.resolve_type(def, ty)),
-                None => self.hint_type(def)?.name,
-            };
-            return Some(TypeEvidence::new(ty, false));
+            return Some(match declared_spelling(self.doc, def) {
+                Some(ty) => TypeEvidence::new(
+                    self.paths.typed(&self.resolve_type(def, ty)),
+                    TypeSource::Declared,
+                ),
+                None => TypeEvidence::new(self.hint_type(def)?.name, TypeSource::Inferred),
+            });
         }
         if !matches!(
             node.kind(),
@@ -1734,23 +1746,23 @@ impl<'a> Ctx<'a> {
         if in_macro && node.kind() != "constant" {
             return Some(TypeEvidence::new(
                 self.paths.typed(&self.macro_type(expr, 0)?),
-                true,
+                TypeSource::Macro,
             ));
         }
         let ty = self.hint_type(expr)?;
         if let Some((owner, specialized)) = self.field_specialization(node, &ty) {
             return Some(TypeEvidence {
                 ty: self.paths.resolved(&ty.name, &specialized),
-                in_macro: false,
+                source: TypeSource::Specialization,
                 specialization: Some(owner),
             });
         }
-        Some(TypeEvidence::new(ty.name, false))
+        Some(TypeEvidence::new(ty.name, TypeSource::Inferred))
     }
 
     pub fn type_targets(&self, byte: usize) -> Vec<(&str, &Declaration)> {
         let Some(TypeEvidence {
-            ty: name, in_macro, ..
+            ty: name, source, ..
         }) = self.resolve_type_at(byte)
         else {
             return vec![];
@@ -1761,7 +1773,7 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             let base = generics::base(Syntax::instance(arm).unwrap_or(arm));
-            let targets = if in_macro {
+            let targets = if source == TypeSource::Macro {
                 self.macro_api
                     .and_then(|api| api.type_decl(base))
                     .into_iter()

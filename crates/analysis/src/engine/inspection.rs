@@ -3,6 +3,7 @@ use microlite_index::DeclarationKind;
 mod calls;
 mod related;
 use super::*;
+use crate::analysis::TypeSource;
 use crate::{analysis::Location, document::Position, index::Declaration};
 pub use related::{FieldRelations, FieldRole, FieldUse};
 use serde::Serialize;
@@ -14,6 +15,7 @@ pub struct SymbolInfo {
     pub declaration: Option<SymbolDeclaration>,
     #[serde(rename = "type")]
     pub ty: Option<String>,
+    pub type_source: TypeSource,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub approximate: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -179,6 +181,13 @@ fn describe(uri: &str, d: &Declaration) -> SymbolInfo {
             location: Location::new(uri, d.selection),
         }),
         ty: ty.map(str::to_owned),
+        type_source: if ty.is_none() {
+            TypeSource::Unknown
+        } else if declared {
+            TypeSource::Declared
+        } else {
+            TypeSource::Inferred
+        },
         approximate: false,
         specialization: None,
         incomplete_reason: None,
@@ -255,6 +264,7 @@ impl AnalysisHost {
                 symbol: name.into(),
                 declaration: None,
                 ty: None,
+                type_source: TypeSource::Unknown,
                 approximate: false,
                 specialization: None,
                 incomplete_reason: None,
@@ -265,6 +275,11 @@ impl AnalysisHost {
             && (!value.ty.is_unknown() || info.ty.is_none())
         {
             info.approximate = value.ty.has_unknown_arm();
+            info.type_source = if value.ty.is_unknown() {
+                TypeSource::Unknown
+            } else {
+                value.source
+            };
             info.specialization = value.specialization;
             info.ty = Some(crate::types::unions::compact(value.ty.to_string()));
         }

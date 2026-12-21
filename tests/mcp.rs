@@ -734,6 +734,7 @@ fn inspection_identifies_the_specialization_used_for_navigation() {
     let args = json!({"path":"main.cr","line":5,"column":6});
     let answer = c.tool("inspect_symbol", args.clone());
     assert_eq!(answer["specialization"], "Pool(User)", "{answer}");
+    assert_eq!(answer["type_source"], "specialization");
     assert_eq!(answer["type"], "Array(User)");
     c.write(
         "main.cr",
@@ -742,4 +743,5 @@ fn inspection_identifies_the_specialization_used_for_navigation() {
     let answer = c.tool("inspect_symbol", args);
     assert!(answer.get("specialization").is_none(), "{answer}");
     assert_eq!(answer["type"], "Array(T)");
+    assert_eq!(answer["type_source"], "inferred");
 }
