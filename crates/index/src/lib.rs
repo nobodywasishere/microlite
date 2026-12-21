@@ -2220,7 +2220,7 @@ impl Index {
         {
             signature = &doc.text[full.start_byte()..id.end_byte()];
         }
-        let (ty, summary_limit) = Limits::capture(|| {
+        let (mut ty, summary_limit) = Limits::capture(|| {
             declared_type(&self.paths, doc, node)
                 .filter(|name| name.as_str() != UNKNOWN)
                 .map(Summary::Named)
@@ -2305,6 +2305,19 @@ impl Index {
             .prev_named_sibling()
             .filter(|n| n.kind() == "annotation")
         {
+            // Crystal constructs the slice directly. The primitive has
+            // neither a body nor a written return type.
+            if owner == "Slice"
+                && name == "literal"
+                && class.is_some()
+                && ty.is_none()
+                && matches!(
+                    doc.source(annotation),
+                    "@[Primitive(:slice_literal)]" | "@[::Primitive(:slice_literal)]"
+                )
+            {
+                ty = Some(Summary::Named(self.paths.typed("self")));
+            }
             preceding = annotation;
         }
         let annotations = (preceding != full).then(|| {
