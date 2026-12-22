@@ -8,7 +8,7 @@ This page lists recent changes, newest first, followed by an [overview of featur
 
 Microlite now shares standard library data across programs and keeps each program’s inferred types separate. Switching back to a program can reuse its macro expansions and inferred types. A memory budget limits how much expansion data Microlite keeps for other programs.
 
-In an [alternating comparison with 0.44.1](https://github.com/nobodywasishere/microlite/blob/v0.46.0/bench/0.46.0.md), peak memory fell from 130 to 84 MiB and the median first query took 23 ms, down from 51 ms. Microlite passed 794 of 930 markers, up from 774, and all 15 compliance checks.
+In an [alternating comparison with 0.44.1](https://github.com/nobodywasishere/microlite/blob/v0.46.0/bench/0.46.0.md), peak memory fell from 129 to 84 MiB and the median first query took 23 ms, down from 50 ms. Microlite passed 805 of 930 markers, up from 774, and all 15 compliance checks.
 
 ### Navigation and inference
 
