@@ -70,11 +70,11 @@ pub fn hover(ctx: &Ctx<'_>, byte: usize) -> Option<Hover> {
             && n.child_by_field_name("name") == Some(node)
     }) && let Some(method) = ctx.declared_method(node)
     {
-        docs = ctx.documentation(method);
+        docs = documentation(ctx, method);
         signature(ctx, method, node, Some(def))
     } else {
         let targets = ctx.navigation_targets(node, byte);
-        docs = targets.iter().find_map(|(_, d)| ctx.documentation(d));
+        docs = targets.iter().find_map(|(_, d)| documentation(ctx, d));
         if targets.is_empty()
             // With no declaration, .new only guesses the receiver's instance
             // type. That also happens for private or unavailable constructors.
@@ -152,6 +152,41 @@ pub fn hover(ctx: &Ctx<'_>, byte: usize) -> Option<Hover> {
         range,
         content,
         documentation: docs.map(Cow::into_owned),
+    })
+}
+
+fn documentation<'d>(ctx: &Ctx<'_>, d: &'d Declaration) -> Option<Cow<'d, str>> {
+    let docs = ctx.documentation(d);
+    let Some(notice) = d.annotations().and_then(deprecation) else {
+        return docs;
+    };
+    Some(match docs {
+        Some(docs) => format!("{notice}\n\n{docs}").into(),
+        None => notice.into(),
+    })
+}
+
+// Annotations keep their source text, such as @[Deprecated("Use `run`")].
+fn deprecation(annotations: &str) -> Option<String> {
+    let (_, rest) = annotations
+        .split_once("@[Deprecated")
+        .or_else(|| annotations.split_once("@[::Deprecated"))?;
+    if !rest.starts_with(['(', ']', ' ']) {
+        return None;
+    }
+    let mut message = String::new();
+    if let Some(text) = rest.trim_start().strip_prefix('(')
+        && let Some(text) = text.trim_start().strip_prefix('"')
+    {
+        let mut chars = text.chars();
+        while let Some(c) = chars.next().filter(|&c| c != '"') {
+            message.extend(if c == '\\' { chars.next() } else { Some(c) });
+        }
+    }
+    Some(if message.is_empty() {
+        "**Deprecated**".into()
+    } else {
+        format!("**Deprecated:** {message}")
     })
 }
 

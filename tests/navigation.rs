@@ -763,3 +763,33 @@ Weekend.new.pri";
     assert!(items.contains("Returns the fare in cents."), "{items}");
     assert!(!items.contains(":inherit:"), "{items}");
 }
+
+#[test]
+fn hover_shows_why_a_method_is_deprecated() {
+    for (annotation, docs) in [
+        (
+            r#"@[Deprecated("Use `run(\"now\")`")]"#,
+            "\n\n**Deprecated:** Use `run(\"now\")`",
+        ),
+        ("@[Deprecated]", "\n\n**Deprecated**"),
+        (
+            "# Runs it.\n@[AlwaysInline]\n@[::Deprecated(\"Use run\")]",
+            "\n\n**Deprecated:** Use run\n\nRuns it.",
+        ),
+        ("@[DeprecatedSoon]", ""),
+    ] {
+        let mut s = Server::default();
+        open(
+            &mut s,
+            MAIN,
+            &format!("start\n{annotation}\ndef start; end"),
+        );
+        let hover = at(&mut s, "hover", 0, 2)["contents"]["value"].clone();
+        let expected = if docs.is_empty() {
+            "def start : Nil".into()
+        } else {
+            format!("```crystal\ndef start : Nil\n```{docs}")
+        };
+        assert_eq!(hover, expected);
+    }
+}
