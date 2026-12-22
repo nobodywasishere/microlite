@@ -14,6 +14,7 @@ pub use symbols::IndexExt;
 struct ClientState {
     compact_unknowns: bool,
     completion_label_details: bool,
+    nested_symbols: bool,
 }
 
 impl Default for ClientState {
@@ -21,6 +22,8 @@ impl Default for ClientState {
         Self {
             compact_unknowns: true,
             completion_label_details: false,
+            // Embedders that skip initialize read the nested outline.
+            nested_symbols: true,
         }
     }
 }

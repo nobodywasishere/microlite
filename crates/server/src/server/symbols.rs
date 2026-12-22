@@ -31,18 +31,33 @@ impl IndexExt for Index {
     }
 }
 
+/// The same outline as a list, for clients without hierarchical support.
+pub(super) fn flat(uri: &str, declarations: &[Declaration]) -> Value {
+    fn visit(uri: &str, declarations: &[Declaration], result: &mut Vec<Value>) {
+        for (item, children) in outline(declarations) {
+            result.push(information(uri, item));
+            visit(uri, children, result);
+        }
+    }
+    let mut result = Vec::new();
+    visit(uri, declarations, &mut result);
+    Value::Array(result)
+}
+
+fn information(uri: &str, d: &Declaration) -> Value {
+    json!({
+        "name":d.name,"kind":symbol_kind(d),"containerName":d.owner(),
+        "location":{"uri":uri,"range":d.selection.json()}
+    })
+}
+
 impl Server {
     pub(crate) fn workspace_symbols(&self, query: &str) -> super::dispatch::Reply {
         Ok(Value::Array(
             self.search_symbols(query)
                 .map_err(super::dispatch::error_code)?
                 .into_iter()
-                .map(|(uri, d)| {
-                    json!({
-                        "name":d.name,"kind":symbol_kind(d),"containerName":d.owner(),
-                        "location":{"uri":uri,"range":d.selection.json()}
-                    })
-                })
+                .map(|(uri, d)| information(uri, d))
                 .collect(),
         ))
     }

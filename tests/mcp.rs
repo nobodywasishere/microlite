@@ -192,6 +192,11 @@ fn queries_project_graph_templates_and_utf16_positions_and_refreshes_disk_source
         c.tool("symbols", json!({"path":"page.cr"}))[0]["name"],
         "greet"
     );
+    c.write("nested.cr", "class Shelf\n  def books; end\nend\n");
+    assert_eq!(
+        c.tool("symbols", json!({"path":"nested.cr"}))[0]["children"][0]["name"],
+        "books"
+    );
 
     c.write(
         "view.html.ecr",

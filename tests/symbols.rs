@@ -462,3 +462,46 @@ end"
         ]
     );
 }
+
+#[test]
+fn clients_without_hierarchical_support_get_the_same_symbols_as_a_list() {
+    const SOURCE: &str =
+        "# 💎\nmodule Shop\n  class Item\n    def price; 1; end\n  end\nend\ndef total; end\n";
+    let request = |capabilities: Value| {
+        let mut server = Server::default();
+        server
+            .request(json!({"id":0,"method":"initialize","params":{"capabilities":capabilities}}));
+        open(&mut server, SOURCE);
+        server
+            .request(json!({"id":1,"method":"textDocument/documentSymbol",
+                "params":{"textDocument":{"uri":URI}}
+            }))
+            .unwrap()["result"]
+            .take()
+    };
+    let support = |value: Value| json!({"textDocument":{"documentSymbol":value}});
+
+    for capabilities in [
+        json!({}),
+        support(json!({})),
+        support(json!({"hierarchicalDocumentSymbolSupport":false})),
+    ] {
+        let at = |line: u32, start: u32, end: u32| {
+            json!({"uri":URI,"range":{
+                "start":{"line":line,"character":start},"end":{"line":line,"character":end}}})
+        };
+        assert_eq!(
+            request(capabilities),
+            json!([
+                {"name":"Shop","kind":2,"containerName":"","location":at(1, 7, 11)},
+                {"name":"Item","kind":5,"containerName":"Shop","location":at(2, 8, 12)},
+                {"name":"price","kind":6,"containerName":"Shop::Item","location":at(3, 8, 13)},
+                {"name":"total","kind":12,"containerName":"","location":at(6, 4, 9)}
+            ])
+        );
+    }
+
+    let nested = request(support(json!({"hierarchicalDocumentSymbolSupport":true})));
+    assert_eq!(nested[0]["children"][0]["children"][0]["name"], "price");
+    assert!(nested[0].get("location").is_none());
+}

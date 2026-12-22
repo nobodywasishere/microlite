@@ -756,7 +756,10 @@ async function connect(context) {
   const workspaceFolders = await Promise.all((workspace.workspaceFolders || []).map(project));
   try {
     const microliteHost = browser ? undefined : { arch: process.arch, platform: process.platform };
-    const capabilities = { textDocument: { completion: { completionItem: { labelDetailsSupport: true } } } };
+    const capabilities = { textDocument: {
+      completion: { completionItem: { labelDetailsSupport: true } },
+      documentSymbol: { hierarchicalDocumentSymbolSupport: true }
+    } };
     await request("initialize", { processId: null, capabilities, workspaceFolders, microliteHost });
     notify("initialized", {});
     notifyHost("indexing", { active: true }, true);

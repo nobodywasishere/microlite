@@ -66,7 +66,7 @@ impl Server {
             "textDocument/codeAction" => {
                 |s, p| s.code_action(params::range(p)?, params::quickfixes(p)?)
             }
-            "textDocument/documentSymbol" => |s, p| Ok(s.file(p)?.index.symbols()),
+            "textDocument/documentSymbol" => Self::document_symbols,
             "textDocument/foldingRange" => |s, p| Ok(protocol::folding(&s.file(p)?.doc)),
             "textDocument/selectionRange" => {
                 |s, p| protocol::selection(&s.file(p)?.doc, &p["positions"]).ok_or(INVALID)
@@ -126,6 +126,16 @@ impl Server {
     fn file(&self, p: &Value) -> Reply<&OpenFile> {
         self.open_file(uri(p)?).ok_or(INVALID)
     }
+
+    fn document_symbols(&mut self, p: &Value) -> Reply {
+        let index = &self.file(p)?.index;
+        Ok(if self.client.nested_symbols {
+            index.symbols()
+        } else {
+            super::symbols::flat(uri(p)?, &index.declarations)
+        })
+    }
+
     fn editor(&mut self, p: &Value, method: Query) -> Reply {
         let uri = uri(p)?;
         let result = self
@@ -176,6 +186,8 @@ impl Server {
             ["completionItem"]["labelDetailsSupport"]
             .as_bool()
             .unwrap_or(false);
+        self.client.nested_symbols = params["capabilities"]["textDocument"]["documentSymbol"]["hierarchicalDocumentSymbolSupport"]
+            == true;
         let windows_files = params["microliteHost"]["platform"]
             .as_str()
             .map_or(cfg!(windows), |host| host == "win32");

@@ -8,7 +8,8 @@ import { test } from "node:test";
 import { createEngine } from "../engine.js";
 
 // Supply identical library inputs, independent of Crystal on the test machine.
-const isolated = { capabilities: {}, initializationOptions: { stdlibPath: false } };
+const isolated = { capabilities: { textDocument: { documentSymbol: { hierarchicalDocumentSymbolSupport: true } } },
+  initializationOptions: { stdlibPath: false } };
 
 async function native(messages) {
   const frames = messages.map(message => {

@@ -184,7 +184,10 @@ impl Project {
         let folder = json!({"uri":uri(root)?,"microlite":settings});
         project
             .server
-            .request(json!({"method":"initialize", "params":{"workspaceFolders":[folder]}}));
+            .request(json!({"method":"initialize", "params":{
+                "capabilities":{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}},
+                "workspaceFolders":[folder]
+            }}));
         // Only the operator's environment may authorize a separate SDK
         // outside this root. Project configuration cannot expand the scope.
         let sdk = settings["stdlibPath"]

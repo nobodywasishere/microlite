@@ -189,6 +189,7 @@ test("Ameba properties follow edits to Crystal syntax in WASM alone", async t =>
   const app = pathToFileURL(ameba).href;
   const sdk = new URL("../extension/stdlib/", import.meta.url);
   run({ id: 1, method: "initialize", params: {
+    capabilities: { textDocument: { documentSymbol: { hierarchicalDocumentSymbolSupport: true } } },
     workspaceFolders: [{ uri: app, microlite: {
       entrypoints: [
         { name: "next", path: "src/ameba.cr", crystalVersion: "1.23.0-dev", flags: ["preview"] },

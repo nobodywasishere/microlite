@@ -909,6 +909,9 @@ test("non-Crystal documents, empty changes and reads after disposal have no side
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(host.stopped);
   assert.deepEqual(host.sent.map(m => m.method ?? m.op), ["initialize", "initialized", "indexing"]);
+  // Without this the server sends a flat list, which the outline can't show.
+  const { documentSymbol } = host.sent[0].params.capabilities.textDocument;
+  assert.equal(documentSymbol.hierarchicalDocumentSymbolSupport, true);
 });
 
 test("documents outside the workspace schemes, such as git: copies, are never synced", async t => {

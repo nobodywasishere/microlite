@@ -81,7 +81,9 @@ export async function connect(folder, program, args = [], options = {}) {
   try {
     const info = await request("initialize", {
       rootUri, rootPath: root, processId: process.pid, initializationOptions: options.initializationOptions,
-      capabilities: { window: { workDoneProgress: true }, textDocument: { definition: { linkSupport: true } }, ...capabilities },
+      capabilities: { window: { workDoneProgress: true }, textDocument: {
+        definition: { linkSupport: true }, documentSymbol: { hierarchicalDocumentSymbolSupport: true }
+      }, ...capabilities },
       workspaceFolders: [{ uri: rootUri, name: basename(root) }]
     });
     notify("initialized", {});
