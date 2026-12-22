@@ -102,9 +102,9 @@ impl<'a> Ctx<'a> {
                         if id.kind() == "identifier"
                             && binding_visible(id)
                             && !self
-                            .bindings(id, id.start_byte())
-                            .iter()
-                            .any(|prior| self.doc.source(*prior) == self.doc.source(id))
+                                .bindings(id, id.start_byte())
+                                .iter()
+                                .any(|prior| self.doc.source(*prior) == self.doc.source(id))
                         {
                             add(id);
                         }
@@ -124,7 +124,11 @@ impl<'a> Ctx<'a> {
                 && !ancestors(id).any(|n| {
                     matches!(
                         n.kind(),
-                        "macro_def" | "macro_expression" | "macro_statement" | "macro_var" | "macro_for"
+                        "macro_def"
+                            | "macro_expression"
+                            | "macro_statement"
+                            | "macro_var"
+                            | "macro_for"
                     )
                 })
         };
