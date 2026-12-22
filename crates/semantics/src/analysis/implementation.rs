@@ -44,6 +44,11 @@ impl<'a> Ctx<'a> {
                 {
                     return None;
                 }
+                // Crystal predeclares Tuple(*T), so its source names no
+                // parameters to bind. A tuple can hold any element type.
+                if name == "Tuple" {
+                    return Some(recv);
+                }
                 Some(Receiver {
                     name: self
                         .paths

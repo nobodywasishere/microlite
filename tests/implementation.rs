@@ -433,3 +433,22 @@ def second(item : A | B); ECR.render("views/item.ecr"); end"#,
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0]["range"]["start"]["line"], 2);
 }
+
+#[test]
+fn a_tuple_implements_an_interface_with_any_element_type() {
+    let source = "module Each(T)
+  abstract def each
+end
+struct Tuple
+  include Each(Union(*T))
+  def each; end
+end
+struct Letters
+  include Each(Char)
+  def each; end
+end
+def show(items : Each(String))
+  items.ea¦ch
+end";
+    check(source, &[(5, "each")]);
+}
