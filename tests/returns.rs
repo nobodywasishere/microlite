@@ -1117,3 +1117,35 @@ end";
         );
     }
 }
+
+#[test]
+fn array_return_summaries_keep_arguments_at_the_call_site() {
+    let lib = r#"def build(x : T) forall T
+  [x]
+end
+def mixed(x : T) forall T
+  [x, 1]
+end
+def nested(x : T) forall T
+  [[x]]
+end
+def restricted(x : Int32)
+  [x]
+end"#;
+    for (expression, expected) in [
+        ("build(\"ok\")", "Array(String)"),
+        ("mixed(\"ok\")", "Array(Int32 | String)"),
+        ("nested(1)", "Array(Array(Int32))"),
+        ("restricted(1)", "Array(Int32)"),
+    ] {
+        for (dependency, inline) in [(lib, ""), ("", lib)] {
+            let source = format!("{inline}\nresult = {expression}\nres¦ult");
+            assert_eq!(
+                query(dependency, &source, "hover")["contents"]["value"],
+                format!("result : {expected}"),
+                "{expression}, inline = {}",
+                !inline.is_empty()
+            );
+        }
+    }
+}

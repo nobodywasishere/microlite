@@ -1573,6 +1573,37 @@ fn summarize_value(
             alternatives(arms).unwrap_or(Summary::Unknown),
         )));
     }
+    // An unannotated array can contain a parameter rather than a literal.
+    // Preserve the element summaries so the caller can specialize them (as
+    // for tuple fields). Keep the literal fast path and bounds for large
+    // arrays, explicit element types, and splats.
+    if expr.kind() == "array"
+        && !expr.has_error()
+        && expr.children_by_field_name("of", &mut expr.walk()).next().is_none()
+        && expr.named_child_count() <= Limits::LITERAL_ITEMS
+    {
+        let mut arms = Vec::new();
+        let mut contextual = false;
+        let mut supported = true;
+        for element in expr.named_children(&mut expr.walk()).filter(|n| !n.is_extra()) {
+            if element.kind() == "splat" {
+                supported = false;
+                break;
+            }
+            let summary = summarize_value(paths, doc, method, element, depth + 1)
+                .unwrap_or(Summary::Unknown);
+            contextual |= !matches!(summary, Summary::Named(_) | Summary::Unknown);
+            if add_alternative(&mut arms, summary).is_none() {
+                supported = false;
+                break;
+            }
+        }
+        if supported && contextual
+            && let Some(element) = alternatives(arms)
+        {
+            return Some(Summary::ArrayOf(Box::new(element)));
+        }
+    }
     match expr.kind() {
         "call" | "index_call" if returns::index_call(expr).is_some() => {
             returns::collect(paths, doc, method, expr)
