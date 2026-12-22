@@ -171,6 +171,9 @@ fn hide_overridden_enum_methods(methods: &mut Vec<(&str, &Declaration)>) {
     });
 }
 
+// How many concrete bodies Go to Definition lists after an abstract method.
+const LISTED_BODIES: usize = 4;
+
 fn named_key(node: Node) -> bool {
     node.parent().is_some_and(|parent| {
         parent.kind() == "named_expr" && parent.child_by_field_name("name") == Some(node)
@@ -1944,7 +1947,11 @@ impl<'a> Ctx<'a> {
             {
                 bodies.retain(|(_, d)| d.owner() == generics::base(&receiver.name));
             }
-            targets.extend(bodies);
+            // A core interface such as IO has too many bodies to choose from.
+            // Go to Implementation still lists every one.
+            if bodies.len() <= LISTED_BODIES {
+                targets.extend(bodies);
+            }
         }
         targets
             .into_iter()

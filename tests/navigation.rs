@@ -674,3 +674,26 @@ fn constant_and_constructor_lookup_ignore_declaration_formatting() {
         assert_eq!(new[0]["range"]["start"]["line"], 1, "{qualifier}: {new}");
     }
 }
+
+#[test]
+fn an_abstract_call_with_many_implementations_lists_only_the_contract() {
+    for (count, expected) in [(4, 5), (5, 1)] {
+        let mut s = Server::default();
+        let types: String = (0..count)
+            .map(|i| format!("class Work{i}\n  include Job\n  def run; end\nend\n"))
+            .collect();
+        let source = format!(
+            "def use(job : Job)\n  job.run\nend\nmodule Job\n  abstract def run\nend\n{types}"
+        );
+        open(&mut s, MAIN, &source);
+        let definitions = at(&mut s, "definition", 1, 7);
+        assert_eq!(
+            definitions.as_array().unwrap().len(),
+            expected,
+            "{definitions}"
+        );
+        assert_eq!(definitions[0]["range"]["start"]["line"], 4);
+        let bodies = at(&mut s, "implementation", 1, 7);
+        assert_eq!(bodies.as_array().unwrap().len(), count, "{bodies}");
+    }
+}
