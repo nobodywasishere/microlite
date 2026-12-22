@@ -423,6 +423,16 @@ impl<'a> Ctx<'a> {
                 let name = format!("Array({})", crate::types::display(ty));
                 Limits::fits_type(&name).then(|| self.paths.instance(&name))
             }
+            Summary::HashOf(operands) => {
+                let key = self.summary_result(target, method, &operands[0], call, budget);
+                let value = self.summary_result(target, method, &operands[1], call, budget);
+                let name = format!(
+                    "Hash({}, {})",
+                    crate::types::display(key),
+                    crate::types::display(value)
+                );
+                Limits::fits_type(&name).then(|| self.paths.instance(&name))
+            }
             Summary::BlockResult => {
                 if let Some(value) = call?.block_result {
                     return Some(value.clone());

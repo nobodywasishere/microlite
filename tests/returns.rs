@@ -1117,3 +1117,32 @@ end";
         );
     }
 }
+
+#[test]
+fn hash_literals_specialize_both_keys_and_values_in_closed_methods() {
+    let lib = r#"class Builder
+  def index(key : K, value : V) forall K, V
+    {key => value, "fixed" => 1}
+  end
+  def alias_index(value : T) forall T
+    other = value
+    {"item" => other}
+  end
+  def annotated(value : T) forall T
+    {"item" => value} of String => Int32 | String
+  end
+end"#;
+    for (call, expected) in [
+        ("index(:key, true)", "Hash(String | Symbol, Bool | Int32)"),
+        (r#"index("key", 1)"#, "Hash(String, Int32)"),
+        (r#"alias_index("word")"#, "Hash(String, String)"),
+        (r#"annotated("word")"#, "Hash(String, Int32 | String)"),
+    ] {
+        assert_eq!(
+            query(lib, &format!("result = Builder.new.{call}\nres¦ult"), "hover")
+                ["contents"]["value"],
+            format!("result : {expected}"),
+            "{call}"
+        );
+    }
+}
