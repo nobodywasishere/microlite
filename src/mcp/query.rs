@@ -99,15 +99,15 @@ impl Project {
 }
 
 pub(super) fn relative(root: &Path, url: &str) -> String {
-    Url::parse(url)
-        .ok()
-        .and_then(|u| u.to_file_path().ok())
-        .and_then(|p| {
-            p.strip_prefix(root)
-                .ok()
-                .map(|s| s.to_string_lossy().replace('\\', "/"))
-        })
-        .unwrap_or_else(|| url.to_owned())
+    // On Windows a canonical root starts with \\?\, which URLs drop. Convert
+    // both sides from a URL so their prefixes match.
+    let inside = || {
+        let root = Url::from_file_path(root).ok()?.to_file_path().ok()?;
+        let path = Url::parse(url).ok()?.to_file_path().ok()?;
+        let path = path.strip_prefix(root).ok()?;
+        Some(path.to_string_lossy().replace('\\', "/"))
+    };
+    inside().unwrap_or_else(|| url.to_owned())
 }
 
 impl Session {
