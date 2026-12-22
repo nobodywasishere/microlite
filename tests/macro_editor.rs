@@ -452,3 +452,56 @@ fn cached_macro_api_follows_the_installed_sdk() {
     let bytes = run("file:///sdk", &[]).unwrap();
     assert!(run("file:///other", &bytes).is_none());
 }
+
+#[test]
+fn inline_macro_statements_hint_ast_types_instead_of_runtime_types() {
+    let mut s = server();
+    let source = "def build
+  {%
+    fields = [1, 2].map do |n|
+      n
+    end
+    fields.each do |k|
+      k
+    end
+  %}
+  1
+end
+result = build
+";
+    send(
+        &mut s,
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":MAIN,"text":source,"version":1}}),
+    );
+    let hints = send(
+        &mut s,
+        "textDocument/inlayHint",
+        json!({"textDocument":{"uri":MAIN},"range":{"start":{"line":0,"character":0},"end":{"line":12,"character":0}}}),
+    );
+    for (line, start, end, name, ty) in [
+        (2, 4, 10, "fields", "ArrayLiteral(NumberLiteral)"),
+        (2, 28, 29, "n", "NumberLiteral"),
+        (5, 20, 21, "k", "ASTNode"),
+        (11, 0, 6, "result", "Int32"),
+    ] {
+        let hover = send(
+            &mut s,
+            "textDocument/hover",
+            json!({"textDocument":{"uri":MAIN},"position":{"line":line,"character":start}}),
+        );
+        assert!(
+            hover["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{name} : {ty}")),
+            "{hover}"
+        );
+        assert!(
+            hints.as_array().unwrap().iter().any(|h| h["kind"] == 1
+                && h["position"] == json!({"line":line,"character":end})
+                && h["label"] == format!(": {ty}")),
+            "{hints}"
+        );
+    }
+}
