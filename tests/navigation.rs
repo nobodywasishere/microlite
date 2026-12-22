@@ -697,3 +697,29 @@ fn an_abstract_call_with_many_implementations_lists_only_the_contract() {
         assert_eq!(bodies.as_array().unwrap().len(), count, "{bodies}");
     }
 }
+
+#[test]
+fn a_private_type_stays_in_its_file() {
+    let private = "private class Stamp\nend\n";
+    let public = "class Stamp\nend\n";
+    for (own, other, expected) in [
+        (private, private, vec![MAIN]),
+        (private, public, vec![MAIN]),
+        ("", private, vec![]),
+        ("", public, vec![USER]),
+        (public, public, vec![MAIN, USER]),
+    ] {
+        let mut s = Server::default();
+        disk(&mut s, USER, other);
+        open(&mut s, MAIN, &format!("Stamp\nrequire \"../user\"\n{own}"));
+        let targets = at(&mut s, "definition", 0, 1);
+        let mut files: Vec<_> = targets
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["uri"].as_str().unwrap())
+            .collect();
+        files.sort();
+        assert_eq!(files, expected, "{own:?} {other:?}");
+    }
+}

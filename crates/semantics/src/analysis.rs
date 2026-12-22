@@ -1621,7 +1621,7 @@ impl<'a> Ctx<'a> {
         }
         if node.kind() == "constant" {
             let path = self.resolve_leaf(&self.owner(node), self.path_at(node, byte));
-            return self.constant_targets(&path);
+            return self.visible_constants(&path);
         }
         let expr = node
             .parent()
@@ -1662,6 +1662,17 @@ impl<'a> Ctx<'a> {
                     .map(|&id| (*uri, &index.declarations[id]))
             })
             .collect()
+    }
+
+    // A private top-level constant belongs to its file, where it hides any
+    // other declaration with the same name.
+    fn visible_constants(&self, path: &str) -> Vec<(&str, &Declaration)> {
+        let mut targets = self.constant_targets(path);
+        if !path.contains("::") && targets.iter().any(|(_, d)| d.private) {
+            let local = targets.iter().any(|(uri, d)| d.private && *uri == self.uri);
+            targets.retain(|(uri, d)| if local { *uri == self.uri } else { !d.private });
+        }
+        targets
     }
 
     // Use the same expression as inference. Looking up a bare method name
@@ -1802,7 +1813,7 @@ impl<'a> Ctx<'a> {
             let reference = &comment[start + 1..end];
             let owner = self.owner(node);
             let Some(separator) = reference.find(['#', '.']) else {
-                return self.constant_targets(&self.resolve_leaf(&owner, reference));
+                return self.visible_constants(&self.resolve_leaf(&owner, reference));
             };
             let path = &reference[..separator];
             let method = &reference[separator + 1..];
