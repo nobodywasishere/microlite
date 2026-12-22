@@ -785,3 +785,90 @@ end"#,
     assert_eq!(other["references"], 1, "{other}");
     assert_eq!(other["by_file"]["main.cr"][0]["line"], 8, "{other}");
 }
+
+#[test]
+fn outgoing_calls_include_exception_clauses() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    c.write(
+        "main.cr",
+        r#"class Runner
+  def started; end
+  def failed; end
+  def completed; end
+  def finished; end
+
+  def run
+    started
+  rescue
+    failed
+  else
+    completed
+  ensure
+    finished
+  end
+end"#,
+    );
+    let result = c.tool("call_hierarchy", json!({"symbol":"Runner#run"}));
+    let edges = result["edges"].as_array().unwrap();
+    for (method, line) in [
+        ("started", 8),
+        ("failed", 10),
+        ("completed", 12),
+        ("finished", 14),
+    ] {
+        assert!(
+            edges.iter().any(|edge| {
+                edge["callee"] == format!("Runner#{method}") && edge["site"]["line"] == line
+            }),
+            "missing {method}: {result}"
+        );
+    }
+    let incoming = c.tool(
+        "call_hierarchy",
+        json!({"symbol":"Runner#finished","direction":"incoming"}),
+    );
+    assert_eq!(incoming["edges"][0]["caller"], "Runner#run");
+}
+
+#[test]
+fn outgoing_calls_include_shorthand_block_methods() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    c.write(
+        "main.cr",
+        r#"class Item
+  def label : String
+    "x"
+  end
+end
+
+class Bag
+  def with_item(& : Item -> String) : String
+    yield Item.new
+  end
+end
+
+def labels
+  Bag.new.with_item(&.label)
+end"#,
+    );
+    let incoming = c.tool(
+        "call_hierarchy",
+        json!({"symbol":"Item#label","direction":"incoming"}),
+    );
+    assert_eq!(incoming["edges"][0]["caller"], "labels", "{incoming}");
+    let outgoing = c.tool("call_hierarchy", json!({"symbol":"labels"}));
+    assert!(
+        outgoing["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| {
+                edge["callee"] == "Item#label"
+                    && edge["site"] == incoming["edges"][0]["site"]
+                    && edge["site"]["line"] == 14
+            }),
+        "{outgoing}"
+    );
+}

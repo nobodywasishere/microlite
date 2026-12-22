@@ -61,7 +61,16 @@ pub fn outgoing(ctx: &Ctx<'_>, position: Position, limit: usize) -> Option<Vec<C
     let def = id
         .parent()
         .filter(|n| n.kind() == "method_def" && n.child_by_field_name("name") == Some(id))?;
-    let mut stack: Vec<_> = def.child_by_field_name("body").into_iter().collect();
+    // A method's rescue, else and ensure clauses are siblings of its body.
+    // Only visit their bodies: rescue variables and types are not calls.
+    let mut stack: Vec<_> = def
+        .named_children(&mut def.walk())
+        .filter_map(|child| match child.kind() {
+            "expressions" => Some(child),
+            "rescue" | "else" | "ensure" => child.child_by_field_name("body"),
+            _ => None,
+        })
+        .collect();
     let mut edges = vec![];
     while let Some(node) = stack.pop() {
         if matches!(
@@ -71,17 +80,26 @@ pub fn outgoing(ctx: &Ctx<'_>, position: Position, limit: usize) -> Option<Vec<C
             continue;
         }
         if call_expr(ctx, node).is_some() {
+            // The shorthand method token contains its leading dot.
+            let name = if node
+                .parent()
+                .is_some_and(|parent| parent.kind() == "implicit_object_call")
+            {
+                doc.source(node).trim_start_matches('.').trim_start()
+            } else {
+                doc.source(node)
+            };
             for (path, d) in ctx.call_edges(node) {
                 if !d.callable()
                     || d.macro_scope.is_some()
-                    || (d.name != doc.source(node)
-                        && !(d.name == "initialize" && doc.source(node) == "new"))
+                    || (d.name != name && !(d.name == "initialize" && name == "new"))
                 {
                     continue;
                 }
+                let site = doc.byte_span(node.end_byte() - name.len(), node.end_byte());
                 let edge = CallSite {
                     target: Some(CallTarget::new(path, d)),
-                    site: Location::new(ctx.uri, doc.span(node)),
+                    site: Location::new(ctx.uri, site),
                     impact: None,
                 };
                 edges.push(edge);
