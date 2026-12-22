@@ -632,6 +632,10 @@ impl<'a> Ctx<'a> {
         } else {
             source
         };
+        if let Some(field) = self.field_read(call) {
+            let name = self.read_field(field);
+            return recv.distribute(&self.paths, |arm| self.field_type(arm, name));
+        }
         let call = call
             .named_child(0)
             .filter(|n| n.kind() == "index_call")

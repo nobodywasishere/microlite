@@ -1611,6 +1611,20 @@ impl<'a> Ctx<'a> {
             return vec![];
         }
         let name = self.doc.source(node);
+        if self.reads_field(node) {
+            let Some(object) = self.field_owner(node, 0) else {
+                return vec![];
+            };
+            let name = self.read_field(node);
+            let mut seen = std::collections::HashSet::new();
+            return object
+                .alternatives(&self.paths)
+                .unwrap_or_else(|| vec![object])
+                .iter()
+                .flat_map(|owner| self.field_targets(owner, name))
+                .filter(|(uri, d)| seen.insert((*uri, d.start)))
+                .collect();
+        }
         if matches!(node.kind(), "instance_var" | "class_var") {
             let owner = self.implicit(node);
             return if owner.class && node.kind() == "instance_var" {

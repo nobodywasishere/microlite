@@ -598,6 +598,10 @@ impl<'a> Ctx<'a> {
                 value(&format!("Pointer({inner})"))
             }
             "uninitialized_var" => value(&self.type_expression(expr.named_child(0)?)?),
+            "instance_var" if self.reads_field(expr) => self.object_field(expr, depth),
+            "call" | "implicit_object_call" if let Some(field) = self.field_read(expr) => {
+                self.object_field(field, depth)
+            }
             "identifier" | "instance_var" | "class_var" => {
                 let binding = self.binding(expr, self.doc.source(expr));
                 let narrow = |recv| self.narrow(binding, expr, recv);

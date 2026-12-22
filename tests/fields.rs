@@ -684,3 +684,41 @@ end"#;
     hover(lib, "Route.new.rea¦dy?", "def ready? : Bool");
     hover(lib, "Route.new.ty¦ped", "def typed : Int32");
 }
+
+#[test]
+fn a_field_read_through_another_object_uses_that_objects_storage() {
+    let lib = "class Note
+  def initialize(@caption : String); end
+end
+class Crate(T)
+  def initialize(@item : T); end
+end
+class Page
+  def initialize(@caption : Int32); end
+end
+class Array(T)
+  def map(& : T -> U) : Array(U) forall U; end
+end";
+    definition(lib, "Note.new(\"a\").@cap¦tion", 1, 17);
+    definition(lib, "[Note.new(\"a\")].map(&.@cap¦tion)", 1, 17);
+    for (usage, ty) in [
+        ("x = Note.new(\"a\").@caption\nx¦", "x : String"),
+        (
+            "x = [Note.new(\"a\")].map(&.@caption)\nx¦",
+            "x : Array(String)",
+        ),
+        ("x = Crate.new(1).@item\nx¦", "x : Int32"),
+        (
+            "x = (rand > 0.5 ? Note.new(\"a\") : Page.new(1)).@caption\nx¦",
+            "x : Int32 | String",
+        ),
+        // The enclosing object's own field has the same name.
+        (
+            "class Book\n def initialize(@caption : Bool, note : Note)\n x = note.@caption\n x¦\n end\nend",
+            "x : String",
+        ),
+    ] {
+        hover(lib, usage, ty);
+    }
+    assert_eq!(query(lib, "missing.@cap¦tion", "definition"), json!([]));
+}

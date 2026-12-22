@@ -1,10 +1,50 @@
 //! Resolve instance storage once for variable reads, getters and return paths.
 //! A field restriction constrains every constructor. Without one, compatible
 //! constructor paths contribute their evidence independently.
-use super::{Ctx, Declaration, Receiver, Summary, unions::Results};
+use super::{Ctx, Declaration, Node, Receiver, Summary, unions::Results};
 use crate::index::LazyField;
 use crate::types::unions::UNKNOWN;
 use microlite_types::Limits;
+
+impl<'a> Ctx<'a> {
+    // The field in object.@name or &.@name.
+    pub(super) fn field_read(&self, expr: Node<'a>) -> Option<Node<'a>> {
+        let field = match expr.kind() {
+            "call" => expr.child_by_field_name("method")?,
+            "implicit_object_call" if expr.named_child_count() == 1 => expr.named_child(0)?,
+            _ => return None,
+        };
+        (field.kind() == "instance_var").then_some(field)
+    }
+
+    pub(super) fn reads_field(&self, node: Node<'a>) -> bool {
+        node.parent()
+            .is_some_and(|p| self.field_read(p) == Some(node))
+    }
+
+    // The shorthand token includes its leading dot.
+    pub(super) fn read_field(&self, node: Node<'a>) -> &'a str {
+        self.doc.source(node).trim_start_matches('.').trim_start()
+    }
+
+    // The object whose field is read. Its type can be unknown.
+    pub(super) fn field_owner(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
+        let read = node.parent()?;
+        let object = if read.kind() == "call" {
+            self.receiver(read.child_by_field_name("receiver")?, depth + 1)
+        } else {
+            self.shorthand_receiver(read, depth)
+        };
+        // A metaclass has no instance variables to read.
+        object.filter(|o| !o.class && !o.name.is_unknown())
+    }
+
+    pub(super) fn object_field(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
+        let name = self.read_field(node);
+        self.field_owner(node, depth)?
+            .distribute(&self.paths, |arm| self.field_type(arm, name))
+    }
+}
 
 impl Ctx<'_> {
     fn field_sources(&self, target: &Receiver, name: &str) -> Vec<(&str, &Declaration)> {
