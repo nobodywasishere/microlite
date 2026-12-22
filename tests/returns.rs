@@ -1139,8 +1139,11 @@ end"#;
         (r#"annotated("word")"#, "Hash(String, Int32 | String)"),
     ] {
         assert_eq!(
-            query(lib, &format!("result = Builder.new.{call}\nres¦ult"), "hover")
-                ["contents"]["value"],
+            query(
+                lib,
+                &format!("result = Builder.new.{call}\nres¦ult"),
+                "hover"
+            )["contents"]["value"],
             format!("result : {expected}"),
             "{call}"
         );

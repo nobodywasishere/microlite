@@ -1752,7 +1752,10 @@ fn summarize_hash<'a>(
 ) -> Option<Summary> {
     if expr.has_error()
         || expr.child_by_field_name("of_key").is_some()
-        || Limits::reached("LITERAL_ITEMS", expr.named_child_count() > Limits::LITERAL_ITEMS)
+        || Limits::reached(
+            "LITERAL_ITEMS",
+            expr.named_child_count() > Limits::LITERAL_ITEMS,
+        )
     {
         return None;
     }
