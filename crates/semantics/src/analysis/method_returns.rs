@@ -53,7 +53,7 @@ impl<'a> Ctx<'a> {
         let Some(start) = self.doc.byte_offset(method.selection.start) else {
             return Outcome::complete(None);
         };
-        *self
+        let result = *self
             .queries
             .local_bodies
             .borrow_mut()
@@ -74,7 +74,11 @@ impl<'a> Ctx<'a> {
                     Some(node) => Outcome::complete(Some(node)),
                     None => Outcome::partial(None, Reason::MissingBody),
                 }
-            })
+            });
+        if let Some(def) = result.value {
+            self.depend_on_local_body(def.id());
+        }
+        result
     }
 
     pub(super) fn local_return_hint(
