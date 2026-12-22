@@ -489,3 +489,18 @@ end"#,
 end"#,
     );
 }
+
+#[test]
+fn compound_field_hints_use_the_inferred_field_type() {
+    check(
+        r#"class Counter
+  @index«Int32» = 0
+  @@total«Int32» = 0
+  def increment«Int32»
+    @index«Int32» += 1
+    @@total«Int32» += 1
+  end
+end
+"#,
+    );
+}

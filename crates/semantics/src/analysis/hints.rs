@@ -184,9 +184,7 @@ impl<'a> Ctx<'a> {
                     if matches!(id.kind(), "instance_var" | "class_var") && self.typed_field(id) {
                         continue;
                     }
-                    let ty = if node.kind() == "op_assign" {
-                        None
-                    } else if id.kind() == "identifier" {
+                    let ty = if node.kind() == "op_assign" || id.kind() == "identifier" {
                         self.hint_type(id)
                     } else {
                         self.assignment_type(node, id, |rhs| self.hint_type(rhs))
