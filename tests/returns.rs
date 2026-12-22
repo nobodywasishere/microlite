@@ -1084,3 +1084,36 @@ fn commented_generic_declarations_bind_all_parameters() {
     );
     assert_eq!(result["contents"]["value"], "value : Int32");
 }
+
+#[test]
+fn an_assignment_through_a_method_has_that_methods_result() {
+    let lib = "class Store
+  def []=(key : Symbol, value : Int32)
+    \"stored\"
+  end
+  def limit=(value : Int32)
+    'c'
+  end
+  def size=(@size : Int32)
+  end
+end";
+    for (assignment, ty) in [
+        ("store[:a] = 1", "String"),
+        ("(store[:a] = 1)", "String"),
+        ("store.limit = 1", "Char"),
+        ("store.size = 1", "Int32"),
+        // Without a known method, the assigned value is the best evidence.
+        ("missing[:a] = 1", "Int32"),
+    ] {
+        let hover = query(
+            lib,
+            &format!("store = Store.new\nx = {assignment}\nx¦"),
+            "hover",
+        );
+        assert_eq!(
+            hover["contents"]["value"],
+            format!("x : {ty}"),
+            "{assignment}"
+        );
+    }
+}

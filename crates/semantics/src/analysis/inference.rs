@@ -728,7 +728,12 @@ impl<'a> Ctx<'a> {
                 if rhs.next().is_some() {
                     return None;
                 }
-                infer(first)
+                // object[key] = value and object.name = value are calls, and
+                // their value is whatever the method returns.
+                expr.child_by_field_name("lhs")
+                    .filter(|lhs| matches!(lhs.kind(), "index_call" | "assign_call"))
+                    .and_then(infer)
+                    .or_else(|| infer(first))
             }
             "expressions" | "then" | "else" => {
                 // A sequence evaluates to its last expression.
