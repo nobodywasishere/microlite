@@ -1579,26 +1579,33 @@ fn summarize_value(
     // arrays, explicit element types, and splats.
     if expr.kind() == "array"
         && !expr.has_error()
-        && expr.children_by_field_name("of", &mut expr.walk()).next().is_none()
+        && expr
+            .children_by_field_name("of", &mut expr.walk())
+            .next()
+            .is_none()
         && expr.named_child_count() <= Limits::LITERAL_ITEMS
     {
         let mut arms = Vec::new();
         let mut contextual = false;
         let mut supported = true;
-        for element in expr.named_children(&mut expr.walk()).filter(|n| !n.is_extra()) {
+        for element in expr
+            .named_children(&mut expr.walk())
+            .filter(|n| !n.is_extra())
+        {
             if element.kind() == "splat" {
                 supported = false;
                 break;
             }
-            let summary = summarize_value(paths, doc, method, element, depth + 1)
-                .unwrap_or(Summary::Unknown);
+            let summary =
+                summarize_value(paths, doc, method, element, depth + 1).unwrap_or(Summary::Unknown);
             contextual |= !matches!(summary, Summary::Named(_) | Summary::Unknown);
             if add_alternative(&mut arms, summary).is_none() {
                 supported = false;
                 break;
             }
         }
-        if supported && contextual
+        if supported
+            && contextual
             && let Some(element) = alternatives(arms)
         {
             return Some(Summary::ArrayOf(Box::new(element)));
