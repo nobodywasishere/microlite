@@ -56,7 +56,7 @@ pub(super) fn complete(ctx: &Ctx<'_>, byte: usize, path: Option<&str>, out: &mut
         && let Some(recv) = &owner
     {
         for d in ctx.implicit_members(recv, out.prefix, macro_node.is_some(), out.include) {
-            out.method(d);
+            out.method(ctx, d);
         }
     }
     declarations(
@@ -100,7 +100,7 @@ fn macro_names<'a>(ctx: &Ctx<'a>, node: Node<'a>, byte: usize, out: &mut Candida
         );
     }
     if let Some(api) = ctx.macro_api() {
-        out.macro_methods(api.methods("Crystal::Macros"));
+        out.macro_methods(ctx, api.methods("Crystal::Macros"));
     }
 }
 
@@ -162,14 +162,14 @@ fn declarations(
             continue;
         } else if let Some(scope) = namespace {
             if scope.is_empty() && d.owner().is_empty() && d.callable() {
-                out.method(d);
+                out.method(ctx, d);
             }
         } else if d.kind == DeclarationKind::Field
             && owner.is_some_and(|r| !r.class && r.name == d.owner())
         {
             out.add(&d.name, Field, &d.signature, d.documentation.as_deref());
         } else if d.callable() && d.owner().is_empty() && owner.is_some() {
-            out.method(d);
+            out.method(ctx, d);
         }
     }
 }

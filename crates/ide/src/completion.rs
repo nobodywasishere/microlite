@@ -134,21 +134,21 @@ impl<'a> Candidates<'a> {
         )
     }
 
-    fn macro_methods(&mut self, methods: Vec<(&str, &Declaration)>) {
+    fn macro_methods(&mut self, ctx: &Ctx<'_>, methods: Vec<(&str, &Declaration)>) {
         for (uri, d) in methods {
             if (self.include)(uri, d) {
-                self.method(d);
+                self.method(ctx, d);
             }
         }
     }
 
-    fn method(&mut self, d: &Declaration) {
+    fn method(&mut self, ctx: &Ctx<'_>, d: &Declaration) {
         self.add_owned(
             d.owner(),
             &d.name,
             CompletionKind::Method,
             &doc_signature(d, &d.name),
-            d.documentation.as_deref(),
+            ctx.documentation(d).as_deref(),
         );
     }
 

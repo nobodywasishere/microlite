@@ -723,3 +723,43 @@ fn a_private_type_stays_in_its_file() {
         assert_eq!(files, expected, "{own:?} {other:?}");
     }
 }
+
+#[test]
+fn inherited_documentation_replaces_its_marker() {
+    let source = "class Fare
+  # Returns the fare in cents.
+  def price; end
+  def refund; end
+end
+class Weekend < Fare
+  # :inherit:
+  def price; end
+  # :inherit:
+  def refund; end
+end
+class Holiday < Weekend
+  # Doubles on holidays.
+  #
+  # :inherit:
+  def price; end
+end
+Weekend.new.price
+Holiday.new.price
+Weekend.new.refund
+Weekend.new.pri";
+    let mut s = Server::default();
+    open(&mut s, MAIN, source);
+    let mut hover = |line| at(&mut s, "hover", line, 13)["contents"]["value"].clone();
+    assert_eq!(
+        hover(17),
+        "```crystal\ndef price : Nil\n```\n\nReturns the fare in cents."
+    );
+    assert_eq!(
+        hover(18),
+        "```crystal\ndef price : Nil\n```\n\nDoubles on holidays.\n\nReturns the fare in cents."
+    );
+    assert_eq!(hover(19), "def refund : Nil");
+    let items = at(&mut s, "completion", 20, 15).to_string();
+    assert!(items.contains("Returns the fare in cents."), "{items}");
+    assert!(!items.contains(":inherit:"), "{items}");
+}

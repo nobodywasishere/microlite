@@ -61,7 +61,7 @@ pub(super) fn complete(ctx: &Ctx<'_>, left: &str, out: &mut Candidates<'_>) {
     };
     if left.ends_with('&') && ctx.doc.macro_context(leaf) && !in_text(leaf) {
         if let Some(ty) = ctx.shorthand_type(leaf, end, 0) {
-            out.macro_methods(ctx.api_members(&ty));
+            out.macro_methods(ctx, ctx.api_members(&ty));
         }
         return;
     }
@@ -93,7 +93,7 @@ pub(super) fn complete(ctx: &Ctx<'_>, left: &str, out: &mut Candidates<'_>) {
         return;
     };
     if ctx.doc.macro_context(obj) {
-        out.macro_methods(ctx.macro_members(obj));
+        out.macro_methods(ctx, ctx.macro_members(obj));
         return;
     }
     match ctx.receiver(obj, 0) {
@@ -114,7 +114,7 @@ pub(super) fn complete(ctx: &Ctx<'_>, left: &str, out: &mut Candidates<'_>) {
 fn unknown_members(ctx: &Ctx<'_>, obj: Node, out: &mut Candidates<'_>) {
     out.incomplete = true;
     for (_, d) in ctx.object_members(obj, out.include) {
-        out.method(d);
+        out.method(ctx, d);
     }
     if out.prefix.is_empty() {
         return;
@@ -151,7 +151,7 @@ fn runtime_members<'a>(ctx: &Ctx<'a>, obj: Node<'a>, recv: Receiver, out: &mut C
     // Unknown arms retain useful candidates while editing.
     for (_, d) in ctx.visible_members(obj, &recv, out.include) {
         if d.name != "initialize" {
-            out.method(d);
+            out.method(ctx, d);
         }
     }
     if !recv.class
@@ -183,7 +183,7 @@ fn runtime_members<'a>(ctx: &Ctx<'a>, obj: Node<'a>, recv: Receiver, out: &mut C
             "new",
             Constructor,
             &super::doc_signature(ctor, "new"),
-            ctor.documentation.as_deref(),
+            ctx.documentation(ctor).as_deref(),
         );
     }
 }

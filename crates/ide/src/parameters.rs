@@ -25,7 +25,9 @@ pub fn signature_help(ctx: &Ctx<'_>, byte: usize) -> Option<SignatureHelp> {
             .into_iter()
             .map(|s| Signature {
                 label: s.declaration.signature.clone(),
-                documentation: s.declaration.documentation.as_deref().map(str::to_owned),
+                documentation: ctx
+                    .documentation(s.declaration)
+                    .map(|docs| docs.into_owned()),
                 parameters: s
                     .declaration
                     .parameters

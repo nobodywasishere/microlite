@@ -1,4 +1,5 @@
 use microlite_index::DeclarationKind;
+use std::borrow::Cow;
 mod blocks;
 mod collections;
 mod conditions;
@@ -1645,6 +1646,50 @@ impl<'a> Ctx<'a> {
             return vec![];
         };
         self.call_targets(expr, &target, &name, external)
+    }
+
+    /// Documentation with each `:inherit:` line replaced by the text of the
+    /// nearest documented ancestor method.
+    pub fn documentation<'d>(&self, d: &'d Declaration) -> Option<Cow<'d, str>> {
+        self.inherited_documentation(d, 0)
+    }
+
+    fn inherited_documentation<'d>(&self, d: &'d Declaration, depth: u8) -> Option<Cow<'d, str>> {
+        let docs = d.documentation.as_deref()?;
+        let marker = |line: &str| line.trim() == ":inherit:";
+        if !docs.contains(":inherit:") || !docs.lines().any(marker) {
+            return Some(docs.into());
+        }
+        let owner = Receiver {
+            name: self.paths.typed(d.owner()),
+            class: d.class_method,
+        };
+        let inherited = (!Limits::expression(depth))
+            .then(|| {
+                self.method_scopes(&owner)
+                    .into_iter()
+                    .skip(1)
+                    .find_map(|scope| {
+                        let (_, base) = self
+                            .owner_methods(scope.name.clone(), scope.class, false)
+                            .find(|(_, base)| {
+                                base.name == d.name
+                                    && base.parameters.len() == d.parameters.len()
+                                    && base.documentation.is_some()
+                            })?;
+                        self.inherited_documentation(base, depth + 1)
+                            .map(Cow::into_owned)
+                    })
+            })
+            .flatten()
+            .unwrap_or_default();
+        let text = docs
+            .lines()
+            .map(|line| if marker(line) { &inherited } else { line })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let text = text.trim_matches('\n');
+        (!text.is_empty()).then(|| text.to_owned().into())
     }
 
     pub fn local_value(&self, node: Node<'a>) -> bool {

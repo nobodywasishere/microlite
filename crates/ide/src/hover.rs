@@ -2,6 +2,7 @@ use microlite_index::Declaration;
 use microlite_index::DeclarationKind;
 use microlite_semantics::analysis::{Ctx, hints::parameter};
 use microlite_syntax::document::Span;
+use std::borrow::Cow;
 use tree_sitter::Node;
 
 pub struct Hover {
@@ -69,11 +70,11 @@ pub fn hover(ctx: &Ctx<'_>, byte: usize) -> Option<Hover> {
             && n.child_by_field_name("name") == Some(node)
     }) && let Some(method) = ctx.declared_method(node)
     {
-        docs = method.documentation.as_deref();
+        docs = ctx.documentation(method);
         signature(ctx, method, node, Some(def))
     } else {
         let targets = ctx.navigation_targets(node, byte);
-        docs = targets.iter().find_map(|(_, d)| d.documentation.as_deref());
+        docs = targets.iter().find_map(|(_, d)| ctx.documentation(d));
         if targets.is_empty()
             // With no declaration, .new only guesses the receiver's instance
             // type. That also happens for private or unavailable constructors.
@@ -150,7 +151,7 @@ pub fn hover(ctx: &Ctx<'_>, byte: usize) -> Option<Hover> {
     Some(Hover {
         range,
         content,
-        documentation: docs.map(str::to_owned),
+        documentation: docs.map(Cow::into_owned),
     })
 }
 
