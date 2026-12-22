@@ -4,7 +4,7 @@
 
 # Microlite
 
-A language server for [Crystal](https://crystal-lang.org) that works as you type. You get completion, hover with inferred types, diagnostics, navigation and rename in unsaved files, in methods nothing calls yet and inside ECR templates.
+A language server for [Crystal](https://crystal-lang.org) that works as you type. You get completion, hover with inferred types, diagnostics, navigation, and rename in unsaved files, in methods nothing calls yet, and inside ECR templates.
 
 Microlite is a preview, so expect rough edges. [Bug reports](https://github.com/nobodywasishere/microlite/issues) with a small example are very welcome.
 
@@ -14,7 +14,7 @@ Microlite is a preview, so expect rough edges. [Bug reports](https://github.com/
 
 **Zed:** enable Microlite in the Crystal extension, version 0.0.9 or later. See the [Zed setup](docs/editors.md#zed).
 
-**Neovim, Helix, Vim and other editors:** download the `microlite` archive for your platform from [Releases](https://github.com/nobodywasishere/microlite/releases) and follow the [editor guide](docs/editors.md).
+**Neovim, Helix, Vim, and other editors:** download the `microlite` archive for your platform from [Releases](https://github.com/nobodywasishere/microlite/releases) and follow the [editor guide](docs/editors.md).
 
 Outside VS Code, Microlite needs Crystal's standard library, which comes with Crystal.
 
