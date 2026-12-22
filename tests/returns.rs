@@ -1117,3 +1117,34 @@ end";
         );
     }
 }
+
+#[test]
+fn indexed_generic_constructors_bind_the_outer_calls_arguments() {
+    let lib = r#"struct Boxed(T)
+  def initialize(@value : T); end
+end
+struct PairBox(K, V)
+  def initialize(@key : K, @value : V); end
+end
+def box(value : T) forall T
+  Boxed.new(value)
+end
+def pair(a : A, b : B) forall A, B
+  PairBox.new(value: b, key: a)
+end
+def fixed(value : Int32)
+  Boxed(Int32).new(value)
+end"#;
+    for (call, expected) in [
+        ("box(1)", "Boxed(Int32)"),
+        (r#"box("word")"#, "Boxed(String)"),
+        (r#"pair(:key, "word")"#, "PairBox(Symbol, String)"),
+        ("fixed(1)", "Boxed(Int32)"),
+    ] {
+        assert_eq!(
+            query(lib, &format!("result = {call}\nres¦ult"), "hover")["contents"]["value"],
+            format!("result : {expected}"),
+            "{call}"
+        );
+    }
+}

@@ -424,6 +424,30 @@ impl<'a> Ctx<'a> {
         )))
     }
 
+    // A closed method's constructor call has no syntax node at the
+    // caller. Bind the owner's variables from its mapped indexed inputs.
+    pub(super) fn constructed_from_dispatch(
+        &self,
+        target: &Receiver,
+        ctor: &Declaration,
+        dispatch: &Dispatch,
+    ) -> Option<String> {
+        let params = self.constructor_parameters(target, ctor)?;
+        let mut vars = Bindings::empty(&params);
+        for (slot, param) in ctor.parameters.iter().enumerate() {
+            if let Some(ty) = param.ty.as_deref().filter(|ty| vars.mentions(ty))
+                && let Some(actual) = dispatch.argument(&self.paths, ctor, slot)
+            {
+                vars.constrain(self, target, ctor, ty, Some(actual))?;
+            }
+        }
+        if vars.0.values().all(Option::is_none) {
+            return None;
+        }
+        let name = traced_type!(format!("{}({})", target.name, vars.arguments(&params)?));
+        Limits::fits_type(&name).then_some(name)
+    }
+
     // Dispatch can require that different argument positions agree on
     // shared variables. Partial bindings cannot disprove a candidate.
     pub(crate) fn forall_match(

@@ -663,8 +663,15 @@ impl<'a> Ctx<'a> {
                         candidates.iter().map(|&(_, d)| d),
                         budget,
                     ) {
+                    let inferred = if let [(_, ctor)] = candidates.as_slice() {
+                        self.indexed_constructor_type(
+                            &class, ctor, target, method, shape, call, budget,
+                        )
+                    } else {
+                        None
+                    };
                     Receiver {
-                        name: class.name,
+                        name: inferred.unwrap_or(class.name),
                         class: false,
                     }
                 } else {
@@ -807,6 +814,47 @@ impl<'a> Ctx<'a> {
             },
         );
         self.queries.dependencies.read(matches)
+    }
+
+    // Like live constructor inference, only specialize a bare generic
+    // when the chosen initializer supplies evidence. Unlike overload
+    // ranking, these inputs must see the outer method's actual arguments.
+    fn indexed_constructor_type(
+        &self,
+        class: &Receiver,
+        ctor: &Declaration,
+        target: &Receiver,
+        method: &Declaration,
+        shape: &CallShape,
+        call: Option<Inputs<'a, '_>>,
+        budget: &mut u8,
+    ) -> Option<crate::types::TypeRef> {
+        if shape.block || ctor.name != "initialize" || class.name != ctor.owner() {
+            return None;
+        }
+        self.type_parameters(ctor.owner())?;
+        let args = shape.args.as_ref()?;
+        let slots = map_slots(ctor, args.labels.iter().map(Option::as_deref), true)?;
+        if ctor.parameters.iter().any(|param| {
+            matches!(
+                param.kind,
+                crate::index::ParameterKind::Splat | crate::index::ParameterKind::Keywords
+            )
+        }) {
+            return None;
+        }
+        *budget = Limits::consume_summary(*budget)?;
+        let mut types = vec![None; args.labels.len()];
+        let limited = shape.visit_inputs(
+            method,
+            |i| crate::parameters::restriction(&ctor.parameters[slots[i]]).is_some(),
+            |i, arg| types[i] = self.input_type(target, method, arg, call, budget),
+        );
+        self.queries.dependencies.read_summary(limited);
+        let mut dispatch = Dispatch::default();
+        dispatch.supply_arguments(ctor, &slots, &types);
+        let name = self.constructed_from_dispatch(class, ctor, &dispatch)?;
+        Some(self.paths.typed(&name))
     }
 
     // Only an overload conflict needs the argument types. Resolve each
