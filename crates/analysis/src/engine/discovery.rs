@@ -152,6 +152,16 @@ impl Discovery {
         }
     }
 
+    pub(super) fn entrypoints(&self) -> Vec<String> {
+        self.nodes
+            .iter()
+            .filter(|node| node.root.is_some() && node.root != Some("suite"))
+            .map(|node| node.path.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     pub(super) fn suite(&self, root: &str) -> impl DoubleEndedIterator<Item = &str> {
         self.ids
             .get(root)
