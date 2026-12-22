@@ -153,3 +153,59 @@ Times are median p50 / p95 in milliseconds across three definition rounds and fi
 
 - 0.44.1 used native SHA-256 `ef37a812e15ba37920684b551f6ed31b7908df615c389353c1387eacbaa76e05` and WASM SHA-256 `e6e41b70266120ce0e40ff5523f99255b659ec1cbb71d1cac6050899f81cb183`.
 - 0.45.0 used native SHA-256 `95a49129da6239d48ae7b8984530104ccfbc91f8caa38a0b6bba7d24bbe5dd12` and WASM SHA-256 `f04269af1b30e6ac19f78cfa0f745e9f691533d3e265b1ef7107eeeac74b0489`.
+
+## 0.44.1 to 0.46.0
+
+On December 21, 2026, we compared the published 0.44.1 Apple Silicon binary and VSIX worker with local 0.46.0 builds of `4494a93` plus the version bump. The [alternating conformance run](0.46.0.md) measures a different workload.
+
+**Strict definition parity failed.** We used each worker’s matching indexing bridge and kept both replies in a temporary copy of the gate so that changed definitions could be reviewed. Both pinned Crystal 1.22.3 sample hashes matched. All three rounds gave consistent results. Native and WASM agreed on all 5,092 shared calls.
+
+| Host | Sites | Exact in 0.44.1 | Exact in 0.46.0 | Incorrect or extra in 0.46.0 | Empty in 0.46.0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Native | 5,092 | 4,773 | 4,782 | 88 | 222 |
+| WASM | 5,120 | 4,801 | 4,810 | 88 | 222 |
+
+Of 22 changed calls per host, nine became exact and none lost an exact result. Twelve gained the compiler target alongside other candidates. At `src/time/location/loader.cr:98:13`, both versions missed `Tuple#each` at `src/tuple.cr:366`. The candidate returned seven locations there, up from one.
+
+| Changed call in the pinned Crystal sources | Method | Compiler target | 0.46.0 result |
+| --- | --- | --- | --- |
+| `src/compiler/crystal/codegen/fun.cr:147:48` | `clone` | `src/compiler/crystal/codegen/context.cr:40` | Exact |
+| `src/compiler/crystal/codegen/phi.cr:101:46` | `first` | `src/enumerable.cr:599` | Exact |
+| `src/compiler/crystal/semantic/restrictions.cr:1421:17` | `type_merge` | `src/compiler/crystal/semantic/type_merge.cr:5` | Exact |
+| `src/compiler/crystal/tools/unreachable.cr:104:19` | `row` | `src/csv/builder.cr:56` | Exact |
+| `src/compiler/crystal/types.cr:1070:43` | `same?` | `src/reference.cr:71` | Includes target (2 locations) |
+| `src/compiler/crystal/types.cr:1074:44` | `on_new_subclass` | `src/compiler/crystal/semantic/call.cr:747` | Exact |
+| `src/crystal/event_loop/polling/poll_descriptor.cr:36:19` | `system_del` | `src/crystal/event_loop/kqueue.cr:134` | Includes target (2 locations) |
+| `src/crystal/system/file_descriptor.cr:40:16` | `pread` | `src/crystal/event_loop/polling.cr:194` | Includes target (2 locations) |
+| `src/csv/builder.cr:143:14` | `each` | `src/indexable.cr:493` | Includes target (20 locations) |
+| `src/digest/digest.cr:122:5` | `update_impl` | `src/crystal/digest/md5.cr:29` | Includes target (5 locations) |
+| `src/digest/digest.cr:132:21` | `digest_size` | `src/crystal/digest/md5.cr:249` | Includes target (5 locations) |
+| `src/fiber/execution_context/parallel/scheduler.cr:150:23` | `lock?` | `src/crystal/event_loop/lock.cr:5` | Includes target (2 locations) |
+| `src/float/fast_float/digit_comparison.cr:277:61` | `unsafe_fetch` | `src/slice.cr:326` | Exact |
+| `src/float/fast_float/float_common.cr:301:21` | `unsafe_fetch` | `src/slice.cr:326` | Exact |
+| `src/io.cr:1229:11` | `write` | `src/http/server/response.cr:104` | Includes target (21 locations) |
+| `src/iterable.cr:30:5` | `each` | `src/indexable.cr:510` | Includes target (6 locations) |
+| `src/log/setup.cr:24:11` | `bind` | `src/log/builder.cr:22` | Includes target (2 locations) |
+| `src/path.cr:1011:31` | `next` | `src/path.cr:595` | Includes target (2 locations) |
+| `src/path.cr:1018:33` | `next` | `src/path.cr:595` | Includes target (2 locations) |
+| `src/string.cr:679:61` | `to_unsafe` | `src/slice.cr:911` | Exact |
+| `src/time/location/loader.cr:98:13` | `each` | `src/tuple.cr:366` | Misses target (7 locations) |
+| `src/wait_group.cr:99:20` | `enqueue` | `src/fiber/pointer_linked_list_node.cr:11` | Exact |
+
+**Timing gate passed.** All 20 comparisons stayed within the 15% limit and no individual edit site exceeded both thresholds. The table shows median p50 / p95 in milliseconds across three paired definition rounds and five paired edit rounds. Each build completed 240 cycles per edit session with 24/24 exact initial jumps.
+
+| Workload | Per build per round | 0.44.1 | 0.46.0 |
+| --- | ---: | ---: | ---: |
+| Native definitions, initial | 1,020 | 0.527 / 7.235 | 0.516 / 6.492 |
+| WASM definitions, initial | 1,024 | 0.980 / 6.138 | 0.982 / 6.143 |
+| Native definitions, additional | 4,072 | 0.377 / 4.497 | 0.380 / 4.367 |
+| WASM definitions, additional | 4,096 | 0.911 / 4.974 | 0.907 / 5.233 |
+| Open to definition | 240 | 3.210 / 10.868 | 2.595 / 7.552 |
+| References | 20 | 20.536 / 66.014 | 20.771 / 64.391 |
+| Incomplete line completion | 240 | 3.231 / 30.470 | 3.023 / 29.688 |
+| Save to definition | 240 | 2.691 / 36.172 | 2.605 / 35.322 |
+| Reopen to hover | 240 | 2.606 / 14.056 | 2.085 / 12.228 |
+| Revert to definition | 240 | 2.084 / 11.149 | 2.016 / 9.826 |
+
+- 0.44.1 used native SHA-256 `ef37a812e15ba37920684b551f6ed31b7908df615c389353c1387eacbaa76e05` and WASM SHA-256 `e6e41b70266120ce0e40ff5523f99255b659ec1cbb71d1cac6050899f81cb183`.
+- 0.46.0 used native SHA-256 `d51af68abecd537a3b83176d9151a7b8071229c0d3510c9401b6bd566bfc79d3` and WASM SHA-256 `309f92e7af9d35feca8bc4e79063c75414eb7532b5b515bffc674827c0929246`.
