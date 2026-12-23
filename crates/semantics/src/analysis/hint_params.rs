@@ -41,8 +41,10 @@ fn input_value(mut value: Node) -> Option<Node> {
 impl<'a> Ctx<'a> {
     // Calls in this file show what a parameter receives. Other files can
     // pass something else, so the caller always keeps the result open.
-    fn argument_types(&self, param: Node<'a>) -> Vec<Receiver> {
+    // A splat collects the arguments of one call into a tuple.
+    pub(super) fn argument_types(&self, param: Node<'a>) -> Vec<Receiver> {
         let mut found = vec![];
+        let splat = param.kind() != "param";
         if !self.options.sample_callers
             || self.expansion.is_some()
             || self.doc.template.is_some()
@@ -100,21 +102,35 @@ impl<'a> Ctx<'a> {
             if !matches!(targets.as_slice(), [(_, d)] if std::ptr::eq(*d, method)) {
                 continue;
             }
-            let Some(Some(arg)) = crate::parameters::argument_for(self.doc, call, method, slot)
-            else {
-                continue;
-            };
             // Following a parameter to its own callers could visit the file.
-            if self.open_input(arg) {
-                continue;
-            }
-            if let Some(ty) = self.hint_type(arg).filter(|ty| !ty.name.has_unknown_arm())
+            let ty = if splat {
+                call.child_by_field_name("arguments")
+                    .is_none_or(|args| !self.open_input(args))
+                    .then(|| self.variadic_tuple(call, method, slot, 0, None))
+                    .flatten()
+                    // An empty call says nothing about the elements.
+                    .filter(|ty| !matches!(ty.name.as_str(), "{}" | "NamedTuple()"))
+            } else {
+                crate::parameters::argument_for(self.doc, call, method, slot)
+                    .flatten()
+                    .filter(|&arg| !self.open_input(arg))
+                    .and_then(|arg| self.hint_type(arg))
+            };
+            if let Some(ty) = ty.filter(|ty| !ty.name.has_unknown_arm())
                 && !found.contains(&ty)
             {
                 found.push(ty);
             }
         }
         found
+    }
+
+    pub(super) fn splat_container(&self, read: Node<'a>) -> Option<&'static str> {
+        match self.local(read)?.parent()?.kind() {
+            "splat_param" => Some("Tuple"),
+            "double_splat_param" => Some("NamedTuple"),
+            _ => None,
+        }
     }
 
     // Whether an argument reads a parameter without a type or default.
@@ -138,7 +154,11 @@ impl<'a> Ctx<'a> {
         false
     }
 
-    fn with_arguments(&self, known: Option<Receiver>, passed: Vec<Receiver>) -> Option<Receiver> {
+    pub(super) fn with_arguments(
+        &self,
+        known: Option<Receiver>,
+        passed: Vec<Receiver>,
+    ) -> Option<Receiver> {
         let mut result = Results::new(&self.paths);
         if let Some(known) = known {
             result.add_type(Some(known))?;

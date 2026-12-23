@@ -7,6 +7,7 @@ This page lists recent changes, newest first, followed by an [overview of featur
 ## Unreleased
 
 - An untyped parameter can show a partial type from calls in the same file. With `foo(1)` and `foo("2")`, `def foo(x)` shows `x : ~(Int32 | String)`. Operations in the method body take priority.
+- Splat parameters take their element types from calls in the same file. `sum` and `product` without a starting value return the numeric element or block type.
 - The first assignment to a variable shows the types assigned later, including in blocks and procs. Fields combine the types assigned in every method.
 - `case {a, b}` narrows each value by its own pattern. Array and tuple results resolve each element at the call, so a generic method returning `[first]` can show `Array(String)`.
 - Methods no longer show the wrong result type when a proc assigns the returned variable.

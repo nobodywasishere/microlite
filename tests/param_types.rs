@@ -192,9 +192,75 @@ fn inherited_and_aliased_calls_reach_the_original_parameter() {
 
 #[test]
 fn splat_bindings_are_collections_even_without_calls() {
-    for calls in ["", "\nrun(123, true)", "\nrun()"] {
+    for calls in ["", "\nrun()", "\nrun(*unknown)"] {
         check(&format!("def run(*args¦); end{calls}"), "Tuple");
         check(&format!("def run(**opts¦); end{calls}"), "NamedTuple");
+    }
+}
+
+// Each call supplies one tuple. Expectations match Crystal 1.22.3, except
+// that the type stays open to calls in other files.
+#[test]
+fn calls_supply_the_elements_of_a_splat() {
+    for (example, ty) in [
+        ("def run(*args¦); end\nrun(123, true)", "~{Int32, Bool}"),
+        (
+            "def run(*args¦); end\nrun(1, \"a\")\nrun('c')",
+            "~({Char} | {Int32, String})",
+        ),
+        (
+            "def run(*args¦); end\nlist = {1, \"one\"}\nrun(*list)",
+            "~{Int32, String}",
+        ),
+        (
+            "def run(first, *rest¦, last); end\nrun('a', 1, 2, last: true)",
+            "~{Int32, Int32}",
+        ),
+        (
+            "class Worker\n def initialize(*parts¦); end\nend\nWorker.new(1, :a)",
+            "~{Int32, Symbol}",
+        ),
+        (
+            "def run(*args)\n item¦ = args[1]\nend\nrun(1, \"a\")",
+            "~String",
+        ),
+        (
+            "def run(**opts)\n item¦ = opts[:limit]\nend\nrun(limit: 4_u8)",
+            "~UInt8",
+        ),
+        // A forwarded splat depends on another method's callers.
+        (
+            "def run(*args¦); end\ndef pass(*args); run(*args); end\npass(1)",
+            "Tuple",
+        ),
+        // Every caller passes a tuple, so its methods have exact results.
+        (
+            "struct Tuple\n def empty? : Bool; end\nend\ndef run(*args)\n item¦ = args.empty?\nend\nrun(1)",
+            "Bool",
+        ),
+    ] {
+        check(example, ty);
+    }
+}
+
+// Expectations match Crystal 1.22.3. The compiler rejects a union without
+// an initial value.
+#[test]
+fn sum_and_product_keep_the_numeric_type_they_add() {
+    let lib = "module Enumerable(T)\n  def sum\n    unknown(T)\n  end\n  def sum(& : T ->)\n    unknown(yield T)\n  end\n  def product\n    unknown(T)\n  end\nend\nclass Array(T)\n  include Enumerable(T)\nend\nstruct Tuple\n  include Enumerable(Union(*T))\nend\nclass String\n  def size : Int32; end\nend\n";
+    for (example, ty) in [
+        (
+            "def total(*items : Int32)\n  sum¦ = items.sum\nend",
+            "Int32",
+        ),
+        ("sum¦ = [1_i8].sum", "Int8"),
+        ("sum¦ = [1.5].product", "Float64"),
+        ("sum¦ = [\"a\"].sum(&.size)", "Int32"),
+        ("sum¦ = [\"a\"].sum { |text| 1.5 }", "Float64"),
+        ("sum¦ = [1, 1.5].sum", "_"),
+        ("sum¦ = [true].sum", "_"),
+    ] {
+        check(&format!("{lib}{example}"), ty);
     }
 }
 
