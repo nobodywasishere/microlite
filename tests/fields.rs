@@ -604,8 +604,90 @@ end"#;
             &format!("{field} : {ty}"),
         );
     }
+    // Crystal rejects this write because Order already fixes the type.
     let child = "class Child < Order\n def go; @count = 'c'; end\n def check; ¦@count; end\nend";
-    hover(lib, child, "@count : Char | Int32 | String");
+    hover(lib, child, "@count : Int32 | String");
+    // No ancestor has this field, so the subclass introduces it.
+    let child = "class Child < Order\n def go; @own = 'c'; end\n def check; ¦@own; end\nend";
+    hover(lib, child, "@own : Char?");
+}
+
+#[test]
+fn modules_and_subclass_values_keep_the_type_of_a_field() {
+    let lib = r#"class Animal; end
+class Dog < Animal; end
+module Counted
+  def count
+    @count = 1
+  end
+end
+class Late
+  include Counted
+  def initialize(@pet : Animal, @other : Animal?); end
+  def set
+    @pet = Dog.new
+    @other = Dog.new
+    @first = Dog.new
+  end
+  def replace
+    @first = Animal.new
+  end
+end"#;
+    for (field, ty) in [
+        ("@pet", "Animal"),
+        ("@other", "Animal?"),
+        ("@first", "Animal?"),
+        ("@count", "Int32?"),
+    ] {
+        for class in ["Late", "Later < Late"] {
+            hover(
+                lib,
+                &format!(
+                    "class {class}\n def go; @count = 'c'; end\n def check; ¦{field}; end\nend"
+                ),
+                &format!(
+                    "{field} : {}",
+                    if (class, field) == ("Late", "@count") {
+                        "Char | Int32 | Nil"
+                    } else {
+                        ty
+                    }
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+fn references_to_an_undeclared_field_include_subclass_writes() {
+    let source = "class Card\n def clear; @late = 1; end\nend\nclass Card2 < Card\n def clear; @late = 3; end\n def read; @late; end\nend";
+    for (line, character) in [(1, 13), (4, 13), (5, 12)] {
+        let mut server = Server::default();
+        server.request(
+            json!({"method":"textDocument/didOpen","params":{"textDocument":{
+                "uri":"file:///main.cr", "version":1, "text":source
+            }}}),
+        );
+        let mut request = |method: &str| {
+            let found = server
+                .request(json!({"id":1, "method":method,"params":{
+                    "textDocument":{"uri":"file:///main.cr"},
+                    "position":{"line":line,"character":character},
+                    "context":{"includeDeclaration":true}
+                }}))
+                .unwrap();
+            let mut lines = found["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["range"]["start"]["line"].as_u64().unwrap())
+                .collect::<Vec<_>>();
+            lines.sort();
+            lines
+        };
+        assert_eq!(request("textDocument/references"), [1, 4, 5], "{line}");
+        assert_eq!(request("textDocument/definition"), [1], "{line}");
+    }
 }
 
 #[test]

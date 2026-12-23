@@ -471,3 +471,54 @@ fn named_tuple_hover_keeps_the_full_type() {
         "{hover}"
     );
 }
+
+#[test]
+fn a_local_return_type_is_recomputed_after_repairing_a_method_body() {
+    let uri = "file:///app.cr";
+    let bad = "def choose\n  \"ok\"\nensure\n  return 1\nend\nresult = choose\n";
+    let good = "def choose\n  loop do\n    break \"ok\"\n  end\nend\nresult = choose\n";
+    let prepare = || {
+        let mut server = Server::default();
+        server.index_stdlib(
+            "file:///sdk/prelude.cr",
+            Some("def loop(&)\n  while true\n    yield\n  end\nend\n"),
+            Some("file:///sdk"),
+        );
+        server
+    };
+    let query = |server: &mut Server| {
+        let hints = server
+            .request(json!({
+                "id":1,"method":"textDocument/inlayHint","params":{
+                    "textDocument":{"uri":uri},
+                    "range":{"start":{"line":0,"character":0},"end":{"line":6,"character":0}}
+                }
+            }))
+            .unwrap();
+        let hover = server
+            .request(json!({
+                "id":2,"method":"textDocument/hover","params":{
+                    "textDocument":{"uri":uri},"position":{"line":5,"character":1}
+                }
+            }))
+            .unwrap();
+        (hints, hover)
+    };
+    let open = |server: &mut Server, source: &str| {
+        server.request(json!({"method":"textDocument/didOpen","params":{
+            "textDocument":{"uri":uri,"text":source,"version":1}
+        }}));
+    };
+    let mut fresh = prepare();
+    open(&mut fresh, good);
+    let expected = query(&mut fresh);
+    assert_eq!(expected.1["result"]["contents"]["value"], "result : String");
+
+    let mut edited = prepare();
+    open(&mut edited, bad);
+    let _ = query(&mut edited);
+    edited.request(json!({"method":"textDocument/didChange","params":{
+        "textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":good}]
+    }}));
+    assert_eq!(query(&mut edited), expected);
+}
