@@ -34,8 +34,13 @@ pub struct Deps {
     owners: HashSet<Box<str>>,
     names: HashSet<Box<str>>,
     members: HashMap<Box<str>, HashSet<Box<str>>>,
-    // Methods whose calls in this file supplied parameter types.
+    // Methods whose calls in this file supplied parameter types, and the
+    // parameters that took a type from one.
     calls: HashSet<Box<str>>,
+    sampled: HashSet<usize>,
+    // A live local return may be more informative than its indexed
+    // summary. Callers of that body can outlive the edited syntax node.
+    local_bodies: HashSet<usize>,
 }
 
 impl Deps {
@@ -45,6 +50,10 @@ impl Deps {
         }
     }
 
+    pub(super) fn sampled_parameter(&mut self, param: usize) {
+        self.sampled.insert(param);
+    }
+
     fn restore(&mut self, mut saved: Self) {
         // Usually the new query hasn't read anything yet. Keep the saved
         // maps intact while merging any reads made during setup.
@@ -52,6 +61,8 @@ impl Deps {
         saved.owners.extend(self.owners.drain());
         saved.names.extend(self.names.drain());
         saved.calls.extend(self.calls.drain());
+        saved.sampled.extend(self.sampled.drain());
+        saved.local_bodies.extend(self.local_bodies.drain());
         for (owner, members) in self.members.drain() {
             saved.members.entry(owner).or_default().extend(members);
         }
@@ -81,6 +92,14 @@ impl<'a> Ctx<'a> {
 
     pub(super) fn depend_on_all_members(&self) {
         self.queries.deps.borrow_mut().all_members = true;
+    }
+
+    pub(super) fn sampled(&self, param: Node) -> bool {
+        self.queries.deps.borrow().sampled.contains(&param.id())
+    }
+
+    pub(super) fn depend_on_local_body(&self, node: usize) {
+        self.queries.deps.borrow_mut().local_bodies.insert(node);
     }
 
     /// Run a lookup of one member name, so owners record only that member.
@@ -147,12 +166,16 @@ impl CachedTypes {
         keep: impl Fn(usize) -> bool,
     ) -> Option<Self> {
         if self.root != old_root
+            || self.deps.local_bodies.iter().any(|&id| !keep(id))
             || self.deps.calls.iter().any(|name| {
                 edited
                     .iter()
                     .any(|text| crate::syntax::offsets(text, name).next().is_some())
             })
         {
+            // The cache's read set is shared by its slots. Retaining a
+            // reused caller after editing a body it read could preserve a
+            // stale return, even when the indexed declaration is equal.
             return None;
         }
         self.slots.retain(|&id, slot| {
@@ -732,7 +755,7 @@ impl<'a> Ctx<'a> {
                     return if passed.is_empty() {
                         value(container)
                     } else {
-                        self.with_arguments(None, passed)
+                        self.with_arguments(expr, None, passed)
                     };
                 };
                 if let Some(pack) = ty.strip_prefix(if named { "**" } else { "*" }) {
