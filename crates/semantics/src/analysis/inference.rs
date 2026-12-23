@@ -34,6 +34,9 @@ pub struct Deps {
     owners: HashSet<Box<str>>,
     names: HashSet<Box<str>>,
     members: HashMap<Box<str>, HashSet<Box<str>>>,
+    // A live local return may be more informative than its indexed
+    // summary. Callers of that body can outlive the edited syntax node.
+    local_bodies: HashSet<usize>,
 }
 
 impl Deps {
@@ -43,6 +46,7 @@ impl Deps {
         saved.all_members |= self.all_members;
         saved.owners.extend(self.owners.drain());
         saved.names.extend(self.names.drain());
+        saved.local_bodies.extend(self.local_bodies.drain());
         for (owner, members) in self.members.drain() {
             saved.members.entry(owner).or_default().extend(members);
         }
@@ -72,6 +76,10 @@ impl<'a> Ctx<'a> {
 
     pub(super) fn depend_on_all_members(&self) {
         self.queries.deps.borrow_mut().all_members = true;
+    }
+
+    pub(super) fn depend_on_local_body(&self, node: usize) {
+        self.queries.deps.borrow_mut().local_bodies.insert(node);
     }
 
     /// Run a lookup of one member name, so owners record only that member.
@@ -136,7 +144,10 @@ impl CachedTypes {
         new_root: usize,
         keep: impl Fn(usize) -> bool,
     ) -> Option<Self> {
-        if self.root != old_root {
+        if self.root != old_root || self.deps.local_bodies.iter().any(|&id| !keep(id)) {
+            // The cache's read set is shared by its slots. Retaining a
+            // reused caller after editing a body it read could preserve a
+            // stale return, even when the indexed declaration is equal.
             return None;
         }
         self.slots.retain(|&id, slot| {
