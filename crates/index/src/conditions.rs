@@ -567,6 +567,27 @@ fn writes_from<'a>(
     Some(live)
 }
 
+fn captures_write(doc: &Document, proc: Node, name: &str) -> bool {
+    if !may_write(doc, proc, name) || shadows(doc, proc, name) {
+        return false;
+    }
+    let mut pending = vec![proc];
+    while let Some(node) = pending.pop() {
+        if matches!(node.kind(), "assign" | "op_assign")
+            && node
+                .children_by_field_name("lhs", &mut node.walk())
+                .any(|lhs| doc.source(super::flow::write_target(lhs)) == name)
+        {
+            return true;
+        }
+        pending.extend(
+            node.named_children(&mut node.walk())
+                .filter(|n| !shadows(doc, *n, name) && may_write(doc, *n, name)),
+        );
+    }
+    false
+}
+
 fn shadows(doc: &Document, block: Node, name: &str) -> bool {
     block.child_by_field_name("params").is_some_and(|params| {
         params.named_children(&mut params.walk()).any(|p| {
@@ -779,6 +800,9 @@ fn follow<'a>(
                 merge(live, exits.nexts);
             }
         }
+        // The proc can run at any later point, so no list of assignments
+        // describes the variable from here on.
+        "proc" if captures_write(doc, node, name) => return None,
         "out" if node.named_child(0).is_some_and(|id| doc.source(id) == name) => return None,
         "identifier" if doc.source(node) == "raise" => live.clear(),
         "return" => live.clear(),

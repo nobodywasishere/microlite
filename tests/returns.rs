@@ -1149,3 +1149,53 @@ end"#;
         }
     }
 }
+
+#[test]
+fn array_return_summaries_follow_writes_to_their_elements() {
+    let lib = r#"def uncond(x)
+  x = "s"
+  [x]
+end
+def cond(x)
+  x = "s" if x == 1
+  [x]
+end
+def loop_write(x)
+  while x == 1
+    x = 'c'
+  end
+  [x]
+end
+def captured(x)
+  f = ->{ x = "s"; nil }
+  f.call
+  [x]
+end
+def fields(x)
+  x = "s"
+  [{x, 1}]
+end
+def alias_of(x)
+  y = x
+  [y]
+end
+def yielded
+  [yield]
+end"#;
+    for (call, expected) in [
+        ("uncond(1)", "Array(String)"),
+        ("cond(1)", "Array(Int32 | String)"),
+        ("loop_write(1)", "Array(Char | Int32)"),
+        // The proc can write the parameter before the array reads it.
+        ("captured(1)", "Array(_)"),
+        ("fields(1)", "Array({String, Int32})"),
+        ("alias_of(1)", "Array(Int32)"),
+        ("yielded { 1.5 }", "Array(Float64)"),
+    ] {
+        assert_eq!(
+            query(lib, &format!("result = {call}\nres¦ult"), "hover")["contents"]["value"],
+            format!("result : {expected}"),
+            "{call}"
+        );
+    }
+}

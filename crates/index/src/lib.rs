@@ -1078,6 +1078,10 @@ fn summarize_input<'a>(
         "tuple" => summarize_tuple(expr, |field| {
             summarize_input(paths, doc, method, body, field, depth + 1, budget)
         }),
+        "array" => summarize_array(paths, doc, expr, |element| {
+            summarize_input(paths, doc, method, body, element, depth + 1, budget)
+        })
+        .or_else(|| literal_summary(paths, doc, expr).map(Summary::Named)),
         "instance_var" | "class_var" | "constant" => returns::collect(paths, doc, method, expr),
         "call" if cast_target(doc, expr).is_some() => summarize_expr(paths, doc, method, expr),
         // Follow the receiver using the same reaching writes, casts and
@@ -1573,44 +1577,6 @@ fn summarize_value(
             alternatives(arms).unwrap_or(Summary::Unknown),
         )));
     }
-    // An unannotated array can contain a parameter rather than a literal.
-    // Preserve the element summaries so the caller can specialize them (as
-    // for tuple fields). Keep the literal fast path and bounds for large
-    // arrays, explicit element types, and splats.
-    if expr.kind() == "array"
-        && !expr.has_error()
-        && expr
-            .children_by_field_name("of", &mut expr.walk())
-            .next()
-            .is_none()
-        && expr.named_child_count() <= Limits::LITERAL_ITEMS
-    {
-        let mut arms = Vec::new();
-        let mut contextual = false;
-        let mut supported = true;
-        for element in expr
-            .named_children(&mut expr.walk())
-            .filter(|n| !n.is_extra())
-        {
-            if element.kind() == "splat" {
-                supported = false;
-                break;
-            }
-            let summary =
-                summarize_value(paths, doc, method, element, depth + 1).unwrap_or(Summary::Unknown);
-            contextual |= !matches!(summary, Summary::Named(_) | Summary::Unknown);
-            if add_alternative(&mut arms, summary).is_none() {
-                supported = false;
-                break;
-            }
-        }
-        if supported
-            && contextual
-            && let Some(element) = alternatives(arms)
-        {
-            return Some(Summary::ArrayOf(Box::new(element)));
-        }
-    }
     match expr.kind() {
         "call" | "index_call" if returns::index_call(expr).is_some() => {
             returns::collect(paths, doc, method, expr)
@@ -1704,6 +1670,14 @@ fn summarize_value(
                 ]),
             })
         }
+        "array" => {
+            let body = method.child_by_field_name("body")?;
+            let mut budget = Steps::new(
+                crate::deferred::budget(Limits::INDEX_OPERAND_STEPS),
+                "INDEX_OPERAND_STEPS",
+            );
+            summarize_item(paths, doc, method, body, expr, depth, &mut budget)
+        }
         kind if kind == "tuple" || flow::exit_tuple(expr) => summarize_tuple(expr, |field| {
             summarize_value(paths, doc, method, field, depth + 1)
         }),
@@ -1759,6 +1733,70 @@ pub fn argument_summary(
         }
     }
     None
+}
+
+// An item of a returned literal. Unlike a block's own input, it can hold
+// the block's result.
+fn summarize_item<'a>(
+    paths: &Interner,
+    doc: &'a Document,
+    method: Node<'a>,
+    body: Node<'a>,
+    item: Node<'a>,
+    depth: u8,
+    budget: &mut Steps,
+) -> Option<Summary> {
+    if depth > crate::deferred::depth(Limits::INDEX_VALUE_DEPTH) {
+        Limits::hit("INDEX_VALUE_DEPTH");
+        return None;
+    }
+    match item.kind() {
+        "yield" => Some(Summary::BlockResult),
+        "array" => summarize_array(paths, doc, item, |element| {
+            summarize_item(paths, doc, method, body, element, depth + 1, budget)
+        })
+        .or_else(|| literal_summary(paths, doc, item).map(Summary::Named)),
+        _ => summarize_input(paths, doc, method, body, item, depth, budget),
+    }
+}
+
+// An explicitly typed array already specifies its result. For a plain
+// literal, join the elements, including unresolved ones, so the caller can
+// specialize them. Splats keep the literal's own summary.
+fn summarize_array<'a>(
+    paths: &Interner,
+    doc: &Document,
+    expr: Node<'a>,
+    mut summarize: impl FnMut(Node<'a>) -> Option<Summary>,
+) -> Option<Summary> {
+    if expr.has_error()
+        || expr.child_by_field_name("of").is_some()
+        || Limits::reached(
+            "LITERAL_ITEMS",
+            expr.named_child_count() > Limits::LITERAL_ITEMS,
+        )
+    {
+        return None;
+    }
+    let mut arms = Vec::new();
+    let mut resolved = false;
+    for element in expr
+        .named_children(&mut expr.walk())
+        .filter(|n| !n.is_extra())
+    {
+        if element.kind() == "splat" {
+            return None;
+        }
+        let value = summarize(element).unwrap_or(Summary::Unknown);
+        resolved |= match &value {
+            Summary::Unknown => false,
+            Summary::Named(ty) => literal_summary(paths, doc, element).as_ref() != Some(ty),
+            _ => true,
+        };
+        add_alternative(&mut arms, value)?;
+    }
+    // Keep the compact literal summary unless an element adds evidence.
+    resolved.then(|| Summary::ArrayOf(Box::new(alternatives(arms).unwrap_or(Summary::Unknown))))
 }
 
 fn summarize_tuple<'a>(
