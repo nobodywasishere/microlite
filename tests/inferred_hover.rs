@@ -364,7 +364,7 @@ fn closed_callers_see_partial_results_and_hover_reads_inferred_local_bindings() 
     let source = "class Box\n  def save\n    @@co¦unt = 5\n  end\nend";
     assert_eq!(
         hover(source, "", true)["contents"]["value"],
-        "@@count : Int32"
+        "@@count : Int32?"
     );
 }
 

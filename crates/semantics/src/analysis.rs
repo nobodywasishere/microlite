@@ -33,6 +33,7 @@ mod semantic;
 mod structural;
 pub(crate) mod super_calls;
 pub(crate) mod templates;
+mod variables;
 use crate::{
     document::{Document, Position, Span},
     index::{
@@ -119,6 +120,8 @@ pub(crate) struct Queries<'a> {
     aliases: std::cell::RefCell<BTreeMap<String, Option<generics::Alias>>>,
     branch_bindings: std::cell::RefCell<std::collections::HashMap<usize, Vec<Node<'a>>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
+    variables:
+        std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<variables::Variables<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
     inference: inference::Inference<'a>,
     structural: structural::Evidence<'a>,

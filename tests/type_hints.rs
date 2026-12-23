@@ -48,6 +48,175 @@ fn check(marked: &str) {
     assert_eq!(hints, expected, "{marked}");
 }
 
+// The first assignment introduces a variable or field, so its label covers
+// the values assigned later. Reads keep the type that reaches them.
+#[test]
+fn an_assignment_shows_the_types_assigned_later() {
+    check(
+        r#"def make«Int32»
+  1
+end
+name«Int32 | String» = make
+copy«Int32» = name
+if ready
+  name = "meow"
+end
+after«Int32 | String» = name
+other«Int32 | _» = 1
+other = unknown
+"#
+        .replace("Int32 | _", "~Int32")
+        .as_str(),
+    );
+    check(
+        r#"class First; end
+class Second; end
+class Example
+  @bar«Int32 | String» = 1
+  @baz«First | Second» = First.new
+  def initialize
+    @bar«Int32 | String» = "2" if ready
+  end
+  def baz=(other : First | Second)«First | Second»
+    @baz«First | Second» = other
+  end
+end
+"#,
+    );
+    // Blocks share outer variables and keep their own.
+    check(
+        r#"def run(list : Array(Int32)) : Nil
+  last«Int32?» = nil
+  list.each { last = 1 }
+  after«Int32?» = last
+  list.each { inner«Char» = 'c' }
+  inner«String» = "x"
+end
+"#,
+    );
+}
+
+// Expectations match typeof in Crystal 1.22.3.
+#[test]
+fn a_captured_variable_can_hold_any_value_written_after_the_capture() {
+    check(
+        r#"def write : Nil
+  a«Int32 | String» = 1
+  before«Int32» = a
+  f«Proc(Nil)» = ->{ a = "s"; nil }
+  after«Int32 | String» = a
+end
+def write_after : Nil
+  a«Int32 | String» = 1
+  f«Proc(Int32 | String)» = ->{ a }
+  a = "s"
+  after«Int32 | String» = a
+end
+def write_before : Nil
+  a«Int32 | String» = 1
+  a = "s"
+  f«Proc(String)» = ->{ a }
+  after«String» = a
+end
+def count : Nil
+  a«Int32» = 1
+  f«Proc(Nil)» = ->{ a += 1; nil }
+  after«Int32» = a
+end
+"#,
+    );
+}
+
+#[test]
+fn a_loop_can_carry_a_later_write_back_to_a_read() {
+    check(
+        r#"def run(list : Array(Int32), x : Int32) : Nil
+  s«Char | Int32 | String» = 1
+  while ready
+    inside«Int32 | String» = s
+    s = "x"
+  end
+  after«Int32 | String» = s
+  s = 'c'
+  reset«Char» = s
+  list.each { x = "s" }
+  y«Int32 | String» = x
+end
+"#,
+    );
+}
+
+// Crystal repeats the block or proc, so one pass over a write that starts
+// from the variable only proves the type when it adds nothing new.
+#[test]
+fn a_write_that_uses_its_own_variable_keeps_the_type_partial() {
+    check(
+        r#"class Object
+  def to_s : String
+  end
+end
+class String
+  def size : Int32
+  end
+  def strip : String
+  end
+end
+def block(list : Array(Int32)) : Nil
+  s«Int32 | String» = "a"
+  list.each { s = s.to_s.size }
+  after«~(Int32 | String)» = s
+  same«String» = "a"
+  list.each { same = same.strip }
+  same_after«String» = same
+  n«Int32» = 0
+  list.each { n += 1 }
+  n_after«Int32» = n
+  unknown«~Int32» = 0
+  list.each { unknown = unknown.missing }
+  unknown_after«~Int32» = unknown
+end
+def capture : Nil
+  n«Float64 | Int32» = 1
+  f«Proc(Nil)» = ->{ n /= 2; nil }
+  after«~(Float64 | Int32)» = n
+end
+"#,
+    );
+}
+
+#[test]
+fn callers_follow_an_edited_write_to_a_repeated_variable() {
+    let uri = "file:///app/main.cr";
+    let open = |text: &str| {
+        let mut server = Server::default();
+        server.request(json!({"method":"textDocument/didOpen","params":{
+            "textDocument":{"uri":uri,"version":1,"text":text}
+        }}));
+        server
+    };
+    let hints = |server: &mut Server| {
+        server
+            .request(json!({"method":"textDocument/inlayHint", "id":1, "params":{
+                "textDocument":{"uri":uri},
+                "range":{"start":{"line":0,"character":0},"end":{"line":8,"character":0}}
+            }}))
+            .unwrap()["result"]
+            .clone()
+    };
+    for write in ["[1].each { x = 2 }", "f = ->{ x = 2; nil }"] {
+        let number = format!("def q\n  x = 1\n  y = x\n  {write}\n  z = x\n  z\nend\nw = q\n");
+        let string = number.replace("x = 2", "x = \"s\"");
+        for (before, after) in [(&number, &string), (&string, &number)] {
+            let mut edited = open(before);
+            hints(&mut edited);
+            edited.request(json!({"method":"textDocument/didChange","params":{
+                "textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":after}]
+            }}));
+            assert_eq!(hints(&mut edited), hints(&mut open(after)), "{after}");
+        }
+    }
+}
+
 #[test]
 fn hints_declare_bindings_once_and_preserve_explicit_annotations() {
     check(
@@ -92,7 +261,7 @@ fn class_constants_fields_properties_and_rescues() {
     @name = note
   end
   def read : Nil
-    @data«String» = "abc"
+    @data«String?» = "abc"
   rescue ex«Exception»
     puts ex
   rescue other : IOError
@@ -385,7 +554,7 @@ fn compound_assignment_reads_the_previous_value_and_updates_later_reads() {
   flag &&= 1
   result«Bool | Int32» = flag
 end
-x«Int32» = 1
+x«Float64 | Int32» = 1
 x /= 2
 half«Float64» = x
 wrapped«Int32» = 1

@@ -49,7 +49,11 @@ pub fn hover(ctx: &Ctx<'_>, byte: usize) -> Option<Hover> {
         "instance_var" | "class_var" | "pseudo_constant" | "yield" | "self"
     ) || ctx.local_value(node)
     {
-        let ty = ctx.receiver(node, 0);
+        let ty = if ctx.is_write(node) {
+            ctx.assigned_type(node)
+        } else {
+            ctx.receiver(node, 0)
+        };
         let example = ty.as_ref().and_then(|t| ctx.field_specialization(node, t));
         let unknown = ty.as_ref().is_none_or(|t| t.name.is_unknown());
         let mut label = format!("{name} : {}", ctx.type_label(ty));
