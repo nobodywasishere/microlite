@@ -1681,6 +1681,10 @@ fn summarize_value(
                 "INDEX_OPERAND_STEPS",
             );
             summarize_hash(paths, doc, expr, |field| {
+                // Unlike a block's own input, a value can be its result.
+                if field.kind() == "yield" {
+                    return Some(Summary::BlockResult);
+                }
                 summarize_input(paths, doc, method, body, field, depth + 1, &mut budget)
             })
             .or_else(|| literal_summary(paths, doc, expr).map(Summary::Named))

@@ -1149,3 +1149,27 @@ end"#;
         );
     }
 }
+
+#[test]
+fn hash_literals_follow_captured_writes_and_yielded_values() {
+    let lib = r#"def captured(x)
+  y = x
+  f = ->{ y = "s"; nil }
+  f.call
+  {1 => y}
+end
+def yielded
+  {"a" => yield}
+end"#;
+    for (call, expected) in [
+        // The proc can write the variable before the hash reads it.
+        ("captured(1)", "Hash(Int32, _)"),
+        ("yielded { 1.5 }", "Hash(String, Float64)"),
+    ] {
+        assert_eq!(
+            query(lib, &format!("result = {call}\nres¦ult"), "hover")["contents"]["value"],
+            format!("result : {expected}"),
+            "{call}"
+        );
+    }
+}
