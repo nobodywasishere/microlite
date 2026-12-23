@@ -263,3 +263,21 @@ fn an_edited_call_updates_the_parameter_it_reaches() {
         assert_eq!(hover["contents"]["value"], format!("item : ~{next}"));
     }
 }
+
+// The combined type describes the declaration. Expectations match Crystal
+// 1.22.3, or stay unknown.
+#[test]
+fn each_call_keeps_its_own_arguments_apart_from_other_callers() {
+    let lib = "class One\n def name : Int32; end\nend\nclass Two\n def name : String; end\nend\ndef pick(x, y = 1)\n  x || y\nend\ndef same(x)\n  y = x\n  y\nend\ndef name_of(x)\n  x.name\nend\npick(nil)\npick(\"s\")\nsame(\"s\")\nsame('c')\nname_of(One.new)\n";
+    for (call, ty) in [
+        ("pick(nil, 'c')", "_"),
+        ("same(1)", "Int32"),
+        ("name_of(Two.new)", "String"),
+    ] {
+        check(&format!("{lib}result¦ = {call}"), ty);
+    }
+    check(
+        "def pick(x¦, y = 1)\n  x\nend\npick(nil)\npick(\"s\", 'c')",
+        "~String?",
+    );
+}

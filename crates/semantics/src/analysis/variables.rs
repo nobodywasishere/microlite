@@ -183,20 +183,57 @@ impl<'a> Ctx<'a> {
             Some(reaching) => reaching.contains(&Some(*w)),
             None => w.start_byte() < read.start_byte(),
         });
-        // A write computed from the variable itself, such as x += 1 or
-        // x = x.next, depends on this read.
-        let name = self.doc.source(read);
-        writes.retain(|&w| {
-            binding_parent(w).is_some_and(|p| {
-                (p.kind() == "assign" || crate::index::logical_assignment(self.doc, p).is_some())
-                    && p.child_by_field_name("rhs").is_some_and(|value| {
-                        crate::syntax::offsets(self.doc.source(value), name)
-                            .next()
-                            .is_none()
-                    })
-            })
-        });
+        // The operand of x += 1 or x = x.next describes the value before
+        // the write, so it cannot wait for the write's own type.
+        if self.updates_itself(read, &variables.variables[var].writes) {
+            writes.retain(|&w| !self.self_referential(w));
+        }
         writes
+    }
+
+    // A write computed from the variable itself, such as x += 1 or x = x.next.
+    fn self_referential(&self, write: Node<'a>) -> bool {
+        let name = self.doc.source(write);
+        binding_parent(write).is_none_or(|p| {
+            p.kind() == "op_assign" && crate::index::logical_assignment(self.doc, p).is_none()
+                || p.children_by_field_name("rhs", &mut p.walk()).any(|value| {
+                    crate::syntax::offsets(self.doc.source(value), name)
+                        .next()
+                        .is_some()
+                })
+        })
+    }
+
+    fn updates_itself(&self, read: Node<'a>, writes: &[Node<'a>]) -> bool {
+        writes.iter().any(|&w| {
+            binding_parent(w).is_some_and(|p| p.byte_range().contains(&read.start_byte()))
+                && self.self_referential(w)
+        })
+    }
+
+    // Add the type of a write that starts from the types found so far. When
+    // it returns something new, the next iteration could return another type.
+    fn add_update(
+        &self,
+        ty: Option<Receiver>,
+        update: Option<Receiver>,
+    ) -> Option<Option<Receiver>> {
+        let mut result = unions::Results::new(&self.paths);
+        if let (Some(ty), Some(update)) = (&ty, &update)
+            && ty.class == update.class
+        {
+            let known = unions::members(&ty.name);
+            if unions::members(&update.name)
+                .iter()
+                .all(|arm| known.contains(arm))
+            {
+                return Some(Some(ty.clone()));
+            }
+        }
+        result.add_type(ty)?;
+        result.add_type(update)?;
+        result.add(UNKNOWN, false)?;
+        Some(result.finish())
     }
 
     pub(super) fn with_writes(
@@ -209,10 +246,16 @@ impl<'a> Ctx<'a> {
         }
         let mut result = unions::Results::new(&self.paths);
         result.add_type(ty)?;
-        for &write in writes {
+        let (updates, writes): (Vec<_>, Vec<_>) =
+            writes.iter().partition(|&&w| self.self_referential(w));
+        for write in writes {
             result.add_type(self.hint_type(write))?;
         }
-        result.finish()
+        let mut result = result.finish();
+        for write in updates {
+            result = self.add_update(result, self.written_type(write))?;
+        }
+        result
     }
 
     /// The type to show at a write. The first write of a local introduces the
@@ -266,6 +309,8 @@ impl<'a> Ctx<'a> {
             .filter(|w| w.start_byte() >= proc.start_byte())
             .peekable();
         writes.peek()?;
+        let operand = self.updates_itself(read, &variable.writes);
+        let mut updates = vec![];
         let name = self.doc.source(read);
         let mut result = unions::Results::new(&self.paths);
         if let Some(prior) = self.binding(proc, name) {
@@ -276,11 +321,13 @@ impl<'a> Ctx<'a> {
         }
         for &write in writes {
             let assign = binding_parent(write)?;
-            // A compound write reads the variable first. Its operator almost
-            // always returns the type it started with.
+            // A compound write reads the variable first.
             if assign.kind() == "op_assign"
                 && crate::index::logical_assignment(self.doc, assign).is_none()
             {
+                if !operand {
+                    updates.push(assign);
+                }
                 continue;
             }
             let value = assign.child_by_field_name("rhs")?;
@@ -295,6 +342,10 @@ impl<'a> Ctx<'a> {
                 result.add_type(self.hint_type(write))?;
             }
         }
-        result.finish()
+        let mut result = result.finish();
+        for update in updates {
+            result = self.add_update(result, self.hint_type(update))?;
+        }
+        result
     }
 }

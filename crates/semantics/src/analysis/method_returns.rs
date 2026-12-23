@@ -53,7 +53,7 @@ impl<'a> Ctx<'a> {
         let Some(start) = self.doc.byte_offset(method.selection.start) else {
             return Outcome::complete(None);
         };
-        *self
+        let result = *self
             .queries
             .local_bodies
             .borrow_mut()
@@ -74,7 +74,11 @@ impl<'a> Ctx<'a> {
                     Some(node) => Outcome::complete(Some(node)),
                     None => Outcome::partial(None, Reason::MissingBody),
                 }
-            })
+            });
+        if let Some(def) = result.value {
+            self.depend_on_local_body(def.id());
+        }
+        result
     }
 
     pub(super) fn local_return_hint(
@@ -89,7 +93,27 @@ impl<'a> Ctx<'a> {
             {
                 return None;
             }
-            self.hint_type(def)
+            let result = self.hint_type(def)?;
+            // Types sampled from callers always leave a result open. They
+            // describe the declaration, while this call binds its own
+            // arguments through the indexed summary.
+            let sampled = || {
+                def.child_by_field_name("params").is_some_and(|params| {
+                    params
+                        .named_children(&mut params.walk())
+                        // The answer must not depend on which hints an
+                        // earlier query happened to ask for.
+                        .any(|param| {
+                            param.child_by_field_name("type").is_none()
+                                && self.hint_type(param).is_some()
+                                && self.sampled(param)
+                        })
+                })
+            };
+            if result.name.has_unknown_arm() && sampled() {
+                return None;
+            }
+            Some(result)
         })
     }
 

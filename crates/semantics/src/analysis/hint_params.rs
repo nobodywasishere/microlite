@@ -138,7 +138,13 @@ impl<'a> Ctx<'a> {
         false
     }
 
-    fn with_arguments(&self, known: Option<Receiver>, passed: Vec<Receiver>) -> Option<Receiver> {
+    fn with_arguments(
+        &self,
+        param: Node<'a>,
+        known: Option<Receiver>,
+        passed: Vec<Receiver>,
+    ) -> Option<Receiver> {
+        self.queries.deps.borrow_mut().sampled_parameter(param.id());
         let mut result = Results::new(&self.paths);
         if let Some(known) = known {
             result.add_type(Some(known))?;
@@ -202,7 +208,7 @@ impl<'a> Ctx<'a> {
             return if passed.is_empty() {
                 ty
             } else {
-                self.with_arguments(ty, passed)
+                self.with_arguments(param, ty, passed)
             };
         }
         let name = self.doc.source(method.child_by_field_name("name")?);
@@ -222,7 +228,7 @@ impl<'a> Ctx<'a> {
             if passed.is_empty() {
                 return None;
             }
-            self.with_arguments(None, passed)?
+            self.with_arguments(param, None, passed)?
         };
         if default.is_some() {
             return Some(self.paths.member(&unions::optional(&required.name)?));
