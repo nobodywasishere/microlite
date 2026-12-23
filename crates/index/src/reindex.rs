@@ -2,7 +2,7 @@
 //! it are unchanged and later ones move by the edit. Anything that could add
 //! or remove a declaration, macro site or template falls back to a full
 //! collection.
-use super::{BlockInputs, Index, lexical_owner};
+use super::{BlockInputs, Index, LazyField, lexical_owner};
 use crate::DeclarationKind;
 use crate::document::{Document, Position, Span};
 #[cfg(test)]
@@ -44,7 +44,7 @@ impl Index {
                 .any(|d| {
                     d.range.start.line <= old.range.end.line
                         || d.macro_scope.is_some()
-                        || d.generated
+                        || d.generated && !d.lazy_field.is_some_and(LazyField::is_write)
                 })
             || self
                 .sites

@@ -280,7 +280,7 @@ fn a_returned_parameter_keeps_each_callers_type() {
 }
 
 #[test]
-fn hover_at_the_declaration_uses_its_own_value() {
+fn hover_at_the_first_assignment_includes_later_values() {
     let mut server = Server::default();
     open(
         &mut server,
@@ -289,7 +289,7 @@ fn hover_at_the_declaration_uses_its_own_value() {
     );
     for (line, column, ty) in [
         (0, 11, "n : User"),
-        (1, 2, "x : Int32"),
+        (1, 2, "x : Int32 | Int64"),
         (2, 2, "x : Int64"),
         (3, 2, "b : UInt8"),
         (4, 2, "f : Float32"),

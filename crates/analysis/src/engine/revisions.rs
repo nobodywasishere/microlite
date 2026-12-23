@@ -341,7 +341,7 @@ impl AnalysisHost {
                 let keep = edit.reusable()?;
                 let value = saved
                     .value
-                    .carry(*old_root, new_root, |id| keep.contains(&id))?;
+                    .carry(*old_root, new_root, edit.texts(), |id| keep.contains(&id))?;
                 Some(self.memo.revisions.memo(saved.key, value))
             });
             // The retained slots now belong to this tree revision and pass

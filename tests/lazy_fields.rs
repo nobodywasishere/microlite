@@ -89,19 +89,19 @@ fn eager_defaults_and_restrictions_take_precedence_but_nil_allows_lazy_writes() 
             "{extra}"
         );
     }
-    for variant in [
-        LIB.replace("def add", "def self.add"),
-        LIB.replace("||=", "&&="),
-        LIB.replace(
-            "rows = @rows ||= [] of Item",
-            "with_api { @rows ||= [] of Item }",
+    for (variant, targets) in [
+        (LIB.replace("def add", "def self.add"), 0),
+        (LIB.replace("||=", "&&="), 1),
+        (
+            LIB.replace(
+                "rows = @rows ||= [] of Item",
+                "with_api { @rows ||= [] of Item }",
+            ),
+            1,
         ),
     ] {
-        assert_eq!(
-            query(&variant, "definition", "@ro¦ws"),
-            json!([]),
-            "{variant}"
-        );
+        let found = query(&variant, "definition", "@ro¦ws");
+        assert_eq!(found.as_array().unwrap().len(), targets, "{variant}");
     }
 }
 
@@ -138,16 +138,16 @@ fn editing_a_method_can_add_and_remove_a_lazy_field_read_by_another_method() {
 }
 
 #[test]
-fn lazy_branches_and_resets_keep_field_storage_separate_from_local_writes() {
+fn a_field_read_keeps_its_storage_type_after_a_write() {
     let lib = "class First; end\nclass Second; end\nclass Third; end\nclass Model::Base\n def initialize; @value = nil; end\n def value=(input : Third); @value = input; end\n def load; @value ||= if flag; First.new; else; Second.new; end; end\n def find; if flag; @item ||= First.new; else; @item ||= First.new; end; end\nend";
     for (expr, ty) in [
         ("@it¦em", "@item : First?"),
-        ("@item ||= First.new; @it¦em", "@item : First"),
-        ("@item ||= First.new; @item = nil; @it¦em", "@item : Nil"),
+        ("@item ||= First.new; @it¦em", "@item : First?"),
+        ("@item ||= First.new; @item = nil; @it¦em", "@item : First?"),
         ("@val¦ue", "@value : First | Second | Third | Nil"),
         (
             "@value ||= First.new; @val¦ue",
-            "@value : First | Second | Third",
+            "@value : First | Second | Third | Nil",
         ),
     ] {
         assert_eq!(query(lib, "hover", expr)["contents"]["value"], ty, "{expr}");

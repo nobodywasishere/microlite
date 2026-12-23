@@ -293,7 +293,7 @@ end"#;
             "class Data\n def test; c = @count; ¦c; end\nend",
             "hover"
         )["contents"]["value"],
-        "c : _"
+        "c : Bool"
     );
 }
 
@@ -419,7 +419,7 @@ fn unrelated_type_level_blocks_and_class_accessors_stay_in_class_scope() {
 }
 
 #[test]
-fn a_write_with_unknown_result_keeps_the_declared_storage_type_only_for_instance_fields() {
+fn a_write_with_unknown_result_keeps_the_storage_type_of_instance_fields() {
     let lib = r#"class Buffer(T)
   def grow; end
 end
@@ -445,11 +445,10 @@ end"#;
         let usage = usage.replace("@store.gr¦ow", "copy = @store\n  co¦py");
         hover(lib, &usage, "copy : Buffer(T)");
     }
-    for (method, field) in [
-        ("update", "@other"),
-        ("self.update", "@store"),
-        ("update", "store"),
-    ] {
+    // The constructor already fixes the type of @other.
+    let usage = "class Bucket(T)\n def update\n  @other = resize\n  @other.gr¦ow\n end\nend";
+    definition(lib, usage, 1, 6);
+    for (method, field) in [("self.update", "@store"), ("update", "store")] {
         let usage = format!(
             "class Bucket(T)\n def {method}\n  {field} = resize\n  {field}.gr¦ow\n end\nend"
         );
@@ -507,19 +506,187 @@ class Product; end"#;
 }
 
 #[test]
-fn constructor_assignment_does_not_descend_into_conditional_or_nested_writes() {
-    for source in [
-        "flag ||= @item = 3",
-        "run { @item = 3 }",
-        "if condition; @item = 3; end",
-        "@item, @other = 3, 4",
+fn nested_constructor_writes_supply_the_field_type() {
+    for (source, ty) in [
+        ("flag ||= @item = 3", "Int32"),
+        ("run { @item = 3 }", "Int32?"),
+        (
+            "if condition; @item = 3; else; @item = 'c'; end",
+            "Char | Int32",
+        ),
+        ("@item, @other = 3, 4", "Int32"),
     ] {
         let lib = format!("class Order\n def initialize\n  {source}\n end\nend");
         hover(
             &lib,
             "class Order\n def check; ¦@item; end\nend",
-            "@item : _",
+            &format!("@item : {ty}"),
         );
+    }
+}
+
+#[test]
+fn references_to_a_field_include_its_later_writes() {
+    let source = "class Card\n def initialize(@caption : String?); end\n def clear; @caption = nil; end\n def read; @caption; end\nend";
+    for prefix in [
+        "class Card\n def initialize(@cap",
+        "class Card\n def initialize(@caption : String?); end\n def clear; @cap",
+        "class Card\n def initialize(@caption : String?); end\n def clear; @caption = nil; end\n def read; @cap",
+    ] {
+        let mut server = Server::default();
+        server.request(
+            json!({"method":"textDocument/didOpen","params":{"textDocument":{
+                "uri":"file:///main.cr", "version":1, "text":source
+            }}}),
+        );
+        let found = server
+            .request(json!({"id":1, "method":"textDocument/references","params":{
+                "textDocument":{"uri":"file:///main.cr"},
+                "position":{"line":prefix.matches('\n').count(),
+                    "character":prefix.rsplit('\n').next().unwrap().len()},
+                "context":{"includeDeclaration":true}
+            }}))
+            .unwrap();
+        let mut lines = found["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["range"]["start"]["line"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        lines.sort();
+        assert_eq!(lines, [1, 2, 3], "{prefix}");
+    }
+}
+
+// Crystal joins every write it can type without a caller, in any method.
+#[test]
+fn later_writes_extend_the_type_of_a_field() {
+    let lib = r#"class Item; end
+class Other; end
+class Order
+  @count = 1
+  @item = Item.new
+  @untyped = 1
+  @state = nil
+  @@total = 1
+  def initialize
+    @count = "2" if ready?
+    @code = 0
+  end
+  def item=(other : Item | Other)
+    @item = other
+  end
+  def change(value)
+    [1].each { @code = 'c' }
+    @untyped = value
+    @late = 1
+    @state = value
+    text = "x"
+    @text = text
+  end
+  def self.reset
+    @@total = "none"
+  end
+end"#;
+    for (field, ty) in [
+        ("@count", "Int32 | String"),
+        ("@item", "Item | Other"),
+        ("@code", "Char | Int32"),
+        ("@untyped", "Int32"),
+        ("@late", "Int32?"),
+        ("@text", "String?"),
+        ("@state", "~Nil"),
+        ("@@total", "Int32 | String"),
+    ] {
+        hover(
+            lib,
+            &format!("class Order\n def check; ¦{field}; end\nend"),
+            &format!("{field} : {ty}"),
+        );
+    }
+    // Crystal rejects this write because Order already fixes the type.
+    let child = "class Child < Order\n def go; @count = 'c'; end\n def check; ¦@count; end\nend";
+    hover(lib, child, "@count : Int32 | String");
+    // No ancestor has this field, so the subclass introduces it.
+    let child = "class Child < Order\n def go; @own = 'c'; end\n def check; ¦@own; end\nend";
+    hover(lib, child, "@own : Char?");
+}
+
+#[test]
+fn modules_and_subclass_values_keep_the_type_of_a_field() {
+    let lib = r#"class Animal; end
+class Dog < Animal; end
+module Counted
+  def count
+    @count = 1
+  end
+end
+class Late
+  include Counted
+  def initialize(@pet : Animal, @other : Animal?); end
+  def set
+    @pet = Dog.new
+    @other = Dog.new
+    @first = Dog.new
+  end
+  def replace
+    @first = Animal.new
+  end
+end"#;
+    for (field, ty) in [
+        ("@pet", "Animal"),
+        ("@other", "Animal?"),
+        ("@first", "Animal?"),
+        ("@count", "Int32?"),
+    ] {
+        for class in ["Late", "Later < Late"] {
+            hover(
+                lib,
+                &format!(
+                    "class {class}\n def go; @count = 'c'; end\n def check; ¦{field}; end\nend"
+                ),
+                &format!(
+                    "{field} : {}",
+                    if (class, field) == ("Late", "@count") {
+                        "Char | Int32 | Nil"
+                    } else {
+                        ty
+                    }
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+fn references_to_an_undeclared_field_include_subclass_writes() {
+    let source = "class Card\n def clear; @late = 1; end\nend\nclass Card2 < Card\n def clear; @late = 3; end\n def read; @late; end\nend";
+    for (line, character) in [(1, 13), (4, 13), (5, 12)] {
+        let mut server = Server::default();
+        server.request(
+            json!({"method":"textDocument/didOpen","params":{"textDocument":{
+                "uri":"file:///main.cr", "version":1, "text":source
+            }}}),
+        );
+        let mut request = |method: &str| {
+            let found = server
+                .request(json!({"id":1, "method":method,"params":{
+                    "textDocument":{"uri":"file:///main.cr"},
+                    "position":{"line":line,"character":character},
+                    "context":{"includeDeclaration":true}
+                }}))
+                .unwrap();
+            let mut lines = found["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["range"]["start"]["line"].as_u64().unwrap())
+                .collect::<Vec<_>>();
+            lines.sort();
+            lines
+        };
+        assert_eq!(request("textDocument/references"), [1, 4, 5], "{line}");
+        assert_eq!(request("textDocument/definition"), [1], "{line}");
     }
 }
 
@@ -721,4 +888,35 @@ end";
         hover(lib, usage, ty);
     }
     assert_eq!(query(lib, "missing.@cap¦tion", "definition"), json!([]));
+}
+
+#[test]
+fn completion_describes_a_field_by_its_declaration_not_an_earlier_write() {
+    let result = query(
+        "",
+        "class Source
+  def reset
+    @lines = nil
+    @extra = 1
+  end
+  def show
+    @¦
+  end
+  # Lines of code.
+  @lines : Array(String)?
+end",
+        "completion",
+    );
+    let items = result
+        .as_array()
+        .or_else(|| result["items"].as_array())
+        .unwrap();
+    let detail = |label: &str| {
+        let item = items.iter().find(|i| i["label"] == label).unwrap();
+        (item["detail"].as_str().unwrap(), &item["documentation"])
+    };
+    let (lines, docs) = detail("@lines");
+    assert_eq!(lines, "@lines : Array(String)?");
+    assert!(docs.to_string().contains("Lines of code."), "{docs}");
+    assert_eq!(detail("@extra").0, "@extra : Int32");
 }
