@@ -441,17 +441,22 @@ fn workspace_status_reports_discovered_source_entrypoints() {
     let mut c = Client::start(true);
     c.initialize("2025-11-25");
     fs::create_dir(c.root.join("src")).unwrap();
+    fs::create_dir(c.root.join("bench")).unwrap();
     c.write(
         "shard.yml",
         "name: sample\nversion: 0.1.0\ntargets:\n  app:\n    main: src/cli.cr\n",
     );
-    let cli = c.write("src/cli.cr", "require \"./helper\"\nrun");
+    c.write("src/cli.cr", "require \"./helper\"\nrun");
     c.write("src/helper.cr", "def run; end");
-    let worker = c.write("src/worker.cr", "puts 1");
+    c.write("src/worker.cr", "puts 1");
+    c.write("bench/b.cr", "puts 1");
 
     let status = c.tool("workspace_status", json!({}));
-    let entries = status["program"]["entrypoints"].as_array().unwrap();
-    assert_eq!(entries, &vec![json!(cli), json!(worker)], "{status}");
+    assert_eq!(
+        status["program"]["entrypoints"],
+        json!(["bench/b.cr", "src/cli.cr", "src/worker.cr"]),
+        "{status}"
+    );
     assert_eq!(status["program"]["discovery"], true);
     let member = c.tool("workspace_status", json!({"path":"src/helper.cr"}));
     assert_eq!(member["program"]["program_root"], "src/cli.cr");
@@ -470,7 +475,11 @@ fn workspace_status_preserves_explicit_entrypoints() {
     c.write("other.cr", "puts 2");
 
     let status = c.tool("workspace_status", json!({}));
-    assert_eq!(status["program"]["entrypoints"], json!(["./app.cr"]), "{status}");
+    assert_eq!(
+        status["program"]["entrypoints"],
+        json!(["./app.cr"]),
+        "{status}"
+    );
     assert_eq!(status["program"]["discovery"], false);
 }
 
