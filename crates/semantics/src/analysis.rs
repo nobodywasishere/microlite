@@ -1262,6 +1262,15 @@ impl<'a> Ctx<'a> {
             node.child_by_field_name("block").is_some(),
             |arm| self.call_on(node, arm, &name, external, depth),
         );
+        // An abstract method without a return type says nothing about its
+        // result, but the implementations an open receiver allows may agree.
+        let result = if target.name.has_unknown_arm()
+            && result.as_ref().is_none_or(|ty| ty.name.is_unknown())
+        {
+            self.structural_result(node).or(result)
+        } else {
+            result
+        };
         if let Some((left, _)) = self.comparison_chain(node, &name) {
             let left = self.receiver(left, depth + 1)?;
             let right = result?;
