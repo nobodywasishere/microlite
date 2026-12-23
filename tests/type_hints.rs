@@ -127,6 +127,94 @@ end
     );
 }
 
+// Expectations match typeof in Crystal 1.22.3.
+#[test]
+fn a_call_sees_the_values_a_proc_can_assign_in_the_method() {
+    check(
+        r#"def last(list : Array(String))«String?»
+  found«String?» = nil
+  update«Proc(String, String)» = ->(entry : String) { found = entry }
+  list.each { |entry«_»| update.call(entry) }
+  found
+end
+result«String?» = last(["a"])
+def own(x : Int32)«Int32»
+  f«Proc(String, Nil)» = ->(x : String) { x = "s"; nil }
+  x
+end
+kept«Int32» = own(1)
+"#,
+    );
+}
+
+// Expectations match typeof in Crystal 1.22.3.
+#[test]
+fn array_and_tuple_results_type_each_element_at_the_call() {
+    check(
+        r#"module Entry(T)
+  abstract def first : T
+  def wrap«Array(_)»
+    [first]
+  end
+  def pair«{_, Int32}»
+    {first, 1}
+  end
+end
+class Box(T)
+  include Entry(T)
+  getter first : T
+  def initialize(@first : T); end
+end
+class TextBox < Box(String); end
+list«Array(String)» = TextBox.new("x").wrap
+pair«{String, Int32}» = TextBox.new("x").pair
+def rows(& : Int32 -> T)«Array(T)» forall T
+  [yield 3]
+end
+made«Array(String)» = rows { |n«Int32»| "a" }
+def mixed«Array(Float64 | String)»
+  v«Float64» = 1.5
+  [v, "a"]
+end
+both«Array(Float64 | String)» = mixed
+"#,
+    );
+}
+
+// Expectations match typeof in Crystal 1.22.3.
+#[test]
+fn a_tuple_case_narrows_each_value_by_its_own_pattern() {
+    check(
+        r#"def parts(first : Int32 | String, second : String?) : Nil
+  case {first, second}
+  when {Int32, _}
+    a«Int32» = first
+    b«String?» = second
+  when {_, Nil}
+    c«String» = first
+    d«Nil» = second
+  else
+    e«String» = first
+    f«String» = second
+  end
+  case {first, second}
+  when {Int32, nil}
+    g«Int32» = first
+    h«Nil» = second
+  else
+    i«Int32 | String» = first
+    j«String?» = second
+  end
+  case {first, second}
+  when {String, String}, {String, Nil}
+    k«String» = first
+    l«String?» = second
+  end
+end
+"#,
+    );
+}
+
 #[test]
 fn a_loop_can_carry_a_later_write_back_to_a_read() {
     check(

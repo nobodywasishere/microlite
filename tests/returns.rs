@@ -1199,3 +1199,43 @@ end"#;
         );
     }
 }
+
+#[test]
+fn returned_literals_keep_their_container_when_an_element_is_unresolved() {
+    let lib = r#"class Holder
+  def item
+    'c'
+  end
+  def list
+    [item, 1]
+  end
+end
+def splat(x)
+  [*[1], x]
+end
+def paren(x)
+  [(x)]
+end
+def either(x)
+  [x || "s"]
+end
+def pair(x)
+  f = ->{ x = "s"; nil }
+  f.call
+  {x, {x, 1}, 'c'}
+end"#;
+    for (call, expected) in [
+        ("Holder.new.list", "Array(Char | Int32)"),
+        ("splat(1)", "Array(_)"),
+        ("paren(1)", "Array(_)"),
+        ("either(1)", "Array(_)"),
+        // The proc can write the parameter before the tuple reads it.
+        ("pair(1)", "{_, _, Char}"),
+    ] {
+        assert_eq!(
+            query(lib, &format!("result = {call}\nres¦ult"), "hover")["contents"]["value"],
+            format!("result : {expected}"),
+            "{call}"
+        );
+    }
+}

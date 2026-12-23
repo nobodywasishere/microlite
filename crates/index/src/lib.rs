@@ -1198,14 +1198,37 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
         // Project one reaching assignment per returned field. Recursively
         // chasing locals here would multiply work by the width of the tuple.
         if expr.kind() == "tuple" || flow::exit_tuple(expr) {
+            let captured = |node: Node| {
+                node.kind() == "identifier" && conditions::captured(doc, body, doc.source(node))
+            };
             let tuple = summarize_tuple(expr, |field| {
+                if captured(field) {
+                    return None;
+                }
                 if !is_local(field) {
-                    return summarize_value(paths, doc, method, field, 1);
+                    // A nested tuple has no reaching writes of its own.
+                    if field.kind() == "tuple"
+                        && mentions(field, &|node| is_local(node) || captured(node))
+                    {
+                        return None;
+                    }
+                    return summarize_value(paths, doc, method, field, 1).or_else(|| {
+                        // A bare name can be a call on the receiver.
+                        matches!(
+                            field.kind(),
+                            "identifier" | "instance_var" | "class_var" | "call"
+                        )
+                        .then(|| returns::collect(paths, doc, method, field))?
+                    });
                 }
                 let value = conditions::assigned_before(doc, body, field, &mut tuple_steps)?;
                 summarize_value(paths, doc, method, value, 1)
             });
             add_alternative(&mut arms, tuple.unwrap_or(Summary::Unknown))?;
+            continue;
+        }
+        if expr.kind() == "identifier" && conditions::captured(doc, body, doc.source(expr)) {
+            add_alternative(&mut arms, Summary::Unknown)?;
             continue;
         }
         let local = is_local(expr);
@@ -1746,6 +1769,17 @@ pub fn argument_summary(
     None
 }
 
+fn mentions<'a>(expr: Node<'a>, wanted: &impl Fn(Node<'a>) -> bool) -> bool {
+    let mut pending = vec![expr];
+    while let Some(node) = pending.pop() {
+        if wanted(node) {
+            return true;
+        }
+        pending.extend(node.named_children(&mut node.walk()));
+    }
+    false
+}
+
 // An item of a returned literal. Unlike a block's own input, it can hold
 // the block's result.
 fn summarize_item<'a>(
@@ -1767,6 +1801,15 @@ fn summarize_item<'a>(
             summarize_item(paths, doc, method, body, element, depth + 1, budget)
         })
         .or_else(|| literal_summary(paths, doc, item).map(Summary::Named)),
+        "identifier" => {
+            summarize_input(paths, doc, method, body, item, depth, budget).or_else(|| {
+                // Without a write or a parameter, the name calls a method.
+                let writes = conditions::writes(doc, body, item, budget, false)?;
+                (writes.as_slice() == [None]
+                    && argument_summary(paths, doc, method, doc.source(item)).is_none())
+                .then(|| returns::collect(paths, doc, method, item))?
+            })
+        }
         _ => summarize_input(paths, doc, method, body, item, depth, budget),
     }
 }
