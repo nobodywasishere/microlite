@@ -1,6 +1,7 @@
 //! Macro expressions manipulate syntax nodes. Keep their SDK methods out of
 //! ordinary Crystal lookup, including when editing an unfinished expression.
 use super::{Ctx, Declaration, Node, Summary, ancestors, in_text, named_key, unions};
+use crate::index::flow;
 use microlite_types::Limits;
 
 pub const VARIABLES: &[(&str, &str)] = &[
@@ -263,7 +264,13 @@ impl<'a> Ctx<'a> {
                         "splat_param" => "TupleLiteral",
                         "double_splat_param" => "NamedTupleLiteral",
                         "block_param" => "Block",
-                        "assign" => return next(def.child_by_field_name("rhs")?),
+                        // Each target of a multiple assignment has its own value.
+                        "assign" => {
+                            return match flow::assigned(def, id)? {
+                                flow::Assigned::Direct(rhs) => next(rhs),
+                                flow::Assigned::Unpack(..) => None,
+                            };
+                        }
                         "macro_for" => {
                             let iterable = next(def.child_by_field_name("cond")?);
                             let index = def
