@@ -1089,6 +1089,10 @@ fn summarize_input<'a>(
         "tuple" => summarize_tuple(expr, |field| {
             summarize_input(paths, doc, method, body, field, depth + 1, budget)
         }),
+        "array" => summarize_array(paths, doc, expr, |element| {
+            summarize_input(paths, doc, method, body, element, depth + 1, budget)
+        })
+        .or_else(|| literal_summary(paths, doc, expr).map(Summary::Named)),
         "instance_var" | "class_var" | "constant" => returns::collect(paths, doc, method, expr),
         "call" if cast_target(doc, expr).is_some() => summarize_expr(paths, doc, method, expr),
         // Follow the receiver using the same reaching writes, casts and
@@ -1193,12 +1197,19 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
         };
         // Project one reaching assignment per returned field. Recursively
         // chasing locals here would multiply work by the width of the tuple.
-        let elements = open_array(paths, doc, expr);
-        if elements || expr.kind() == "tuple" || flow::exit_tuple(expr) {
-            let fields = |field: Node<'_>| {
+        if expr.kind() == "tuple" || flow::exit_tuple(expr) {
+            let captured = |node: Node| {
+                node.kind() == "identifier" && conditions::captured(doc, body, doc.source(node))
+            };
+            let tuple = summarize_tuple(expr, |field| {
+                if captured(field) {
+                    return None;
+                }
                 if !is_local(field) {
-                    // A nested literal has no reaching writes of its own.
-                    if matches!(field.kind(), "tuple" | "array") && mentions(field, &is_local) {
+                    // A nested tuple has no reaching writes of its own.
+                    if field.kind() == "tuple"
+                        && mentions(field, &|node| is_local(node) || captured(node))
+                    {
                         return None;
                     }
                     return summarize_value(paths, doc, method, field, 1).or_else(|| {
@@ -1212,13 +1223,8 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
                 }
                 let value = conditions::assigned_before(doc, body, field, &mut tuple_steps)?;
                 summarize_value(paths, doc, method, value, 1)
-            };
-            let value = if elements {
-                summarize_elements(expr, fields)
-            } else {
-                summarize_tuple(expr, fields)
-            };
-            add_alternative(&mut arms, value.unwrap_or(Summary::Unknown))?;
+            });
+            add_alternative(&mut arms, tuple.unwrap_or(Summary::Unknown))?;
             continue;
         }
         if expr.kind() == "identifier" && conditions::captured(doc, body, doc.source(expr)) {
@@ -1698,11 +1704,16 @@ fn summarize_value(
                 ]),
             })
         }
+        "array" => {
+            let body = method.child_by_field_name("body")?;
+            let mut budget = Steps::new(
+                crate::deferred::budget(Limits::INDEX_OPERAND_STEPS),
+                "INDEX_OPERAND_STEPS",
+            );
+            summarize_item(paths, doc, method, body, expr, depth, &mut budget)
+        }
         kind if kind == "tuple" || flow::exit_tuple(expr) => summarize_tuple(expr, |field| {
             summarize_value(paths, doc, method, field, depth + 1)
-        }),
-        "array" if open_array(paths, doc, expr) => summarize_elements(expr, |element| {
-            summarize_value(paths, doc, method, element, depth + 1)
         }),
         "identifier" => {
             let arg = argument_summary(paths, doc, method, doc.source(expr))?;
@@ -1769,29 +1780,77 @@ fn mentions<'a>(expr: Node<'a>, wanted: &impl Fn(Node<'a>) -> bool) -> bool {
     false
 }
 
-// An array literal with elements that only a call can type.
-fn open_array(paths: &Interner, doc: &Document, expr: Node) -> bool {
-    expr.kind() == "array"
-        && expr.child_by_field_name("of").is_none()
-        && expr.named_child_count() > 0
-        && literal_summary(paths, doc, expr).is_none_or(|ty| {
-            ty.split(|c: char| !c.is_alphanumeric() && c != '_')
-                .any(|part| part == UNKNOWN)
+// An item of a returned literal. Unlike a block's own input, it can hold
+// the block's result.
+fn summarize_item<'a>(
+    paths: &Interner,
+    doc: &'a Document,
+    method: Node<'a>,
+    body: Node<'a>,
+    item: Node<'a>,
+    depth: u8,
+    budget: &mut Steps,
+) -> Option<Summary> {
+    if depth > crate::deferred::depth(Limits::INDEX_VALUE_DEPTH) {
+        Limits::hit("INDEX_VALUE_DEPTH");
+        return None;
+    }
+    match item.kind() {
+        "yield" => Some(Summary::BlockResult),
+        "array" => summarize_array(paths, doc, item, |element| {
+            summarize_item(paths, doc, method, body, element, depth + 1, budget)
         })
+        .or_else(|| literal_summary(paths, doc, item).map(Summary::Named)),
+        "identifier" => {
+            summarize_input(paths, doc, method, body, item, depth, budget).or_else(|| {
+                // Without a write or a parameter, the name calls a method.
+                let writes = conditions::writes(doc, body, item, budget, false)?;
+                (writes.as_slice() == [None]
+                    && argument_summary(paths, doc, method, doc.source(item)).is_none())
+                .then(|| returns::collect(paths, doc, method, item))?
+            })
+        }
+        _ => summarize_input(paths, doc, method, body, item, depth, budget),
+    }
 }
 
-fn summarize_elements<'a>(
+// An explicitly typed array already specifies its result. For a plain
+// literal, join the elements, including unresolved ones, so the caller can
+// specialize them. Splats keep the literal's own summary.
+fn summarize_array<'a>(
+    paths: &Interner,
+    doc: &Document,
     expr: Node<'a>,
-    summarize_element: impl FnMut(Node<'a>) -> Option<Summary>,
+    mut summarize: impl FnMut(Node<'a>) -> Option<Summary>,
 ) -> Option<Summary> {
-    let Summary::Tuple(elements) = summarize_tuple(expr, summarize_element)? else {
+    if expr.has_error()
+        || expr.child_by_field_name("of").is_some()
+        || Limits::reached(
+            "LITERAL_ITEMS",
+            expr.named_child_count() > Limits::LITERAL_ITEMS,
+        )
+    {
         return None;
-    };
-    let mut arms = Vec::new();
-    for element in elements {
-        add_alternative(&mut arms, element)?;
     }
-    Some(Summary::ArrayOf(Box::new(alternatives(arms)?)))
+    let mut arms = Vec::new();
+    let mut resolved = false;
+    for element in expr
+        .named_children(&mut expr.walk())
+        .filter(|n| !n.is_extra())
+    {
+        if element.kind() == "splat" {
+            return None;
+        }
+        let value = summarize(element).unwrap_or(Summary::Unknown);
+        resolved |= match &value {
+            Summary::Unknown => false,
+            Summary::Named(ty) => literal_summary(paths, doc, element).as_ref() != Some(ty),
+            _ => true,
+        };
+        add_alternative(&mut arms, value)?;
+    }
+    // Keep the compact literal summary unless an element adds evidence.
+    resolved.then(|| Summary::ArrayOf(Box::new(alternatives(arms).unwrap_or(Summary::Unknown))))
 }
 
 fn summarize_tuple<'a>(
