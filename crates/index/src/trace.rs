@@ -97,7 +97,8 @@ fn summary(value: &Summary) {
             args.inputs.iter().for_each(|(_, arg)| summary(arg));
         }
         Tuple(fields) | Alternatives(fields) => fields.iter().for_each(summary),
-        Indexed { operands, .. }
+        HashOf(operands)
+        | Indexed { operands, .. }
         | LoopUpdate { operands, .. }
         | LogicalAssignment { operands, .. } => operands.iter().for_each(summary),
         Guarded { source, guards } => {

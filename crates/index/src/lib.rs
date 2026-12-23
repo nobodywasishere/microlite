@@ -155,6 +155,9 @@ pub enum Summary {
         index: usize,
         default: Option<TypeRef>,
     },
+    // Keep the key and value expressions of an unannotated hash separate
+    // so both can be specialized at the call site.
+    HashOf(Box<[Summary; 2]>),
 }
 
 impl Summary {
@@ -224,7 +227,8 @@ impl Summary {
                     field.rebind(paths);
                 }
             }
-            Indexed { operands, .. }
+            HashOf(operands)
+            | Indexed { operands, .. }
             | LoopUpdate { operands, .. }
             | LogicalAssignment { operands, .. } => {
                 for operand in operands.iter_mut() {
@@ -1089,6 +1093,10 @@ fn summarize_input<'a>(
         "tuple" => summarize_tuple(expr, |field| {
             summarize_input(paths, doc, method, body, field, depth + 1, budget)
         }),
+        "hash" => summarize_hash(paths, doc, expr, |field| {
+            summarize_input(paths, doc, method, body, field, depth + 1, budget)
+        })
+        .or_else(|| literal_summary(paths, doc, expr).map(Summary::Named)),
         "array" => summarize_array(paths, doc, expr, |element| {
             summarize_input(paths, doc, method, body, element, depth + 1, budget)
         })
@@ -1704,7 +1712,7 @@ fn summarize_value(
                 ]),
             })
         }
-        "array" => {
+        "array" | "hash" => {
             let body = method.child_by_field_name("body")?;
             let mut budget = Steps::new(
                 crate::deferred::budget(Limits::INDEX_OPERAND_STEPS),
@@ -1801,6 +1809,10 @@ fn summarize_item<'a>(
             summarize_item(paths, doc, method, body, element, depth + 1, budget)
         })
         .or_else(|| literal_summary(paths, doc, item).map(Summary::Named)),
+        "hash" => summarize_hash(paths, doc, item, |field| {
+            summarize_item(paths, doc, method, body, field, depth + 1, budget)
+        })
+        .or_else(|| literal_summary(paths, doc, item).map(Summary::Named)),
         "identifier" => {
             summarize_input(paths, doc, method, body, item, depth, budget).or_else(|| {
                 // Without a write or a parameter, the name calls a method.
@@ -1812,6 +1824,50 @@ fn summarize_item<'a>(
         }
         _ => summarize_input(paths, doc, method, body, item, depth, budget),
     }
+}
+
+// An explicitly typed hash already specifies its result. For a plain
+// literal, join keys and values independently, including unresolved items.
+fn summarize_hash<'a>(
+    paths: &Interner,
+    doc: &Document,
+    expr: Node<'a>,
+    mut summarize: impl FnMut(Node<'a>) -> Option<Summary>,
+) -> Option<Summary> {
+    if expr.has_error()
+        || expr.child_by_field_name("of_key").is_some()
+        || Limits::reached(
+            "LITERAL_ITEMS",
+            expr.named_child_count() > Limits::LITERAL_ITEMS,
+        )
+    {
+        return None;
+    }
+    let mut keys = Vec::new();
+    let mut values = Vec::new();
+    let mut all_literal = true;
+    for entry in expr
+        .named_children(&mut expr.walk())
+        .filter(|n| !n.is_extra())
+    {
+        if entry.kind() != "hash_entry" {
+            return None;
+        }
+        for (index, arms) in [(0, &mut keys), (1, &mut values)] {
+            let field = entry.named_child(index)?;
+            let value = summarize(field).unwrap_or(Summary::Unknown);
+            all_literal &= matches!(&value, Summary::Named(ty) if literal_summary(paths, doc, field).as_ref() == Some(ty));
+            add_alternative(arms, value)?;
+        }
+    }
+    // Keep the compact literal summary for fully literal hashes.
+    if keys.is_empty() || all_literal {
+        return None;
+    }
+    Some(Summary::HashOf(Box::new([
+        alternatives(keys).unwrap_or(Summary::Unknown),
+        alternatives(values).unwrap_or(Summary::Unknown),
+    ])))
 }
 
 // An explicitly typed array already specifies its result. For a plain
