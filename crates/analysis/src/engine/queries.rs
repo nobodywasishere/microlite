@@ -94,6 +94,9 @@ impl AnalysisHost {
             self.reachable_in(uri, &mut graph)
         };
         let mut analysis = self.analysis_in(uri, doc, files, &self.macros.live, false);
+        // Reports and editor queries share cached types, so both must
+        // answer from the same evidence.
+        analysis.options.sample_callers = true;
         if !graph.incomplete && doc.template.is_none() {
             let _evidence = super::profile::span("evidence");
             analysis.program.method_evidence = self.method_evidence(
@@ -375,7 +378,8 @@ impl AnalysisHost {
                 .tree
                 .root_node()
                 .named_descendant_for_byte_range(*dot, *dot + 1)?;
-            let ctx = self.analysis_in(uri, alternate, files.clone(), live, false);
+            let mut ctx = self.analysis_in(uri, alternate, files.clone(), live, false);
+            ctx.options.sample_callers = true;
             ctx.receiver(call.child_by_field_name("receiver")?, 0)?;
             Some(ctx)
         });
@@ -383,6 +387,7 @@ impl AnalysisHost {
         let mut analysis =
             recovered.unwrap_or_else(|| self.analysis_in(uri, doc, files, live, false));
         analysis.options.compact_unknowns = compact;
+        analysis.options.sample_callers = true;
         if cacheable && doc.template.is_none() {
             analysis.restore_types(previous.map(|m| m.value));
         }

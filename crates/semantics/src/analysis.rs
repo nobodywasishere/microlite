@@ -99,6 +99,10 @@ impl TypeEvidence {
 #[derive(Clone, Copy)]
 pub struct Options {
     pub compact_unknowns: bool,
+    /// Read calls in the same file to type a parameter. Off by default:
+    /// a reference search parses only part of a closed file, and nested
+    /// documents cannot see edits to the file they came from.
+    pub sample_callers: bool,
     renaming: bool,
 }
 
@@ -106,6 +110,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             compact_unknowns: true,
+            sample_callers: false,
             renaming: false,
         }
     }

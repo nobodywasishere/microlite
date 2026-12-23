@@ -12,8 +12,8 @@ pub(super) type LocalBodies<'a> =
 
 impl<'a> Ctx<'a> {
     // Declaration hints can assume an unrestricted parameter's default.
-    // Overriding it only matters when it supplied an actual type. A default
-    // we cannot resolve provides no evidence to the method body.
+    // Overriding it only matters when it supplied the whole type. A partial
+    // type already leaves room for what this call passes.
     fn can_use_local_body(
         &self,
         call: Node<'a>,
@@ -45,7 +45,7 @@ impl<'a> Ctx<'a> {
                 !slots.contains(&i)
                     || p.child_by_field_name("type").is_some()
                     || crate::index::default_value(p).is_none()
-                    || self.hint_type(p).is_none()
+                    || self.hint_type(p).is_none_or(|ty| ty.name.has_unknown_arm())
             })
     }
 

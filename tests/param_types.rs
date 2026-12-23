@@ -35,30 +35,54 @@ fn check(source: &str, expected: &str) {
     assert_eq!(hints, [label], "{source}\n{reply}");
 }
 
+// Callers can pass more than the default, so their types join it. A caller
+// that agrees with the default adds nothing.
 #[test]
-fn default_types_are_independent_of_actual_arguments() {
-    for (default, ty) in [
-        ("42", "Int32"),
-        ("[] of String", "Array(String)"),
-        ("nil", "_"),
+fn arguments_extend_the_type_of_a_default() {
+    for (default, ty, joined) in [
+        ("42", "Int32", "~(Bool | Int32)"),
+        ("[] of String", "Array(String)", "~(Array(String) | Bool)"),
+        ("nil", "_", "~Bool?"),
     ] {
-        for calls in ["", "run()", "run(7)", "run(false)", "run(unknown)"] {
+        for calls in ["", "run()", "run(unknown)"] {
             check(&format!("def run(n¦ = {default}); end\n{calls}"), ty);
         }
+        check(&format!("def run(n¦ = {default}); end\nrun(false)"), joined);
     }
+    check("def run(n¦ = 42); end\nrun(7)", "Int32");
 }
 
 #[test]
-fn named_arguments_keywords_and_constructors_never_constrain_declarations() {
-    for example in [
-        "def send(label text¦, *, quiet = false); end\nsend(quiet: true, label: \"hi\")",
-        "def send(label text, *, quiet¦); end\nsend(quiet: true, label: \"hi\")",
-        "def send(a, b¦); end\nx = 1_i64\nsend 0, x",
-        "class Worker\n def initialize(@job¦); end\nend\nWorker.new(\"test\")\nOther.new(1)",
-        "class Worker\n def self.run(n¦); end\n def run(n); end\nend\nWorker.run(true)\nWorker.new.run(1)",
-        "class Worker\n def run(n¦); end\nend\nw = Worker.new\nw.run(1)\nrun(false)",
+fn arguments_reach_the_parameter_they_bind() {
+    for (example, ty) in [
+        (
+            "def send(label text¦, *, quiet = false); end\nsend(quiet: true, label: \"hi\")",
+            "~String",
+        ),
+        (
+            "def send(label text, *, quiet¦); end\nsend(quiet: true, label: \"hi\")",
+            "~Bool",
+        ),
+        ("def send(a, b¦); end\nx = 1_i64\nsend 0, x", "~Int64"),
+        (
+            "class Worker\n def initialize(job¦); end\nend\nWorker.new(\"test\")\nOther.new(1)",
+            "~String",
+        ),
+        (
+            "class Worker\n def self.run(n¦); end\n def run(n); end\nend\nWorker.run(true)\nWorker.new.run(1)",
+            "~Bool",
+        ),
+        (
+            "class Worker\n def run(n¦); end\nend\nw = Worker.new\nw.run(1)\nrun(false)",
+            "~Int32",
+        ),
+        // The constructor call does not establish the type of the field.
+        (
+            "class Worker\n def initialize(@job¦); end\nend\nWorker.new(\"test\")",
+            "_",
+        ),
     ] {
-        check(example, "_");
+        check(example, ty);
     }
 }
 
@@ -75,36 +99,55 @@ fn typed_fields_and_yield_contracts_still_constrain_parameters() {
 }
 
 #[test]
-fn forwarded_arguments_do_not_propagate_to_the_definition() {
-    for parameter in ["x", "x = false", "x = nil", "x : String"] {
+fn forwarded_arguments_use_only_the_type_declared_by_the_caller() {
+    for (parameter, ty) in [("x", "_"), ("x = nil", "_"), ("x : String", "~String")] {
         check(
             &format!("def run(n¦); end\ndef pass({parameter}); run(x); end\npass(1)"),
-            "_",
+            ty,
         );
     }
 }
 
+// What the body asks of a parameter holds for every caller.
 #[test]
-fn mixed_recursive_and_ambiguous_calls_leave_parameters_open() {
-    for example in [
-        "def run(n¦); end\nrun(1)\nrun(false)",
-        "def run(n¦); end\nrun(1)\nrun(unknown)",
-        "def run(n¦); end\nrun(unknown)\nrun(nil)\nrun(1)",
-        "def run(n¦); end\nxs = [1, 2]\nrun(xs)",
-        "def run(n¦); end\nrun([1])\nrun([false])",
-        "def run(n¦); end\n# run(1)\n\"run(1)\"",
-        "def run(n¦); run(n); end",
-        "def run(n¦); end\ndef run(n : String); end\nrun(\"x\")",
-        "def run(&block¦); end\nrun { 1 }",
-    ] {
-        check(example, "_");
-    }
+fn operations_in_the_body_outrank_the_arguments() {
+    let lib = "class Asset\n def bytes : Int32; end\nend\n";
+    check(
+        &format!("{lib}def show(item¦); item.bytes; end\nshow(false)"),
+        "~Asset",
+    );
 }
 
 #[test]
-fn never_infer_from_an_arbitrary_prefix() {
+fn calls_join_and_unresolved_or_ambiguous_calls_add_nothing() {
+    for (example, ty) in [
+        ("def run(n¦); end\nrun(1)\nrun(\"2\")", "~(Int32 | String)"),
+        ("run(1)\ndef run(n¦); end\nrun(1)", "~Int32"),
+        ("def run(n¦); end\nrun(1)\nrun(unknown)", "~Int32"),
+        (
+            "def run(n¦); end\nrun(unknown)\nrun(nil)\nrun(1)",
+            "~Int32?",
+        ),
+        ("def run(n¦); end\nxs = [1, 2]\nrun(xs)", "~Array(Int32)"),
+        ("def run(n¦); end\n# run(1)\n\"run(1)\"", "_"),
+        ("def run(n¦); run(n); end", "_"),
+        ("def run(n¦); run(1); end", "_"),
+        ("def run(n¦); other(n); end\ndef other(n); run(n); end", "_"),
+        (
+            "def run(n¦); end\ndef run(n : String); end\nrun(\"x\")",
+            "_",
+        ),
+        ("def run(&block¦); end\nrun { 1 }", "_"),
+    ] {
+        check(example, ty);
+    }
+}
+
+// The result always leaves room for callers that were not read.
+#[test]
+fn a_file_with_many_calls_still_gives_an_open_type() {
     let calls = "run(1)\n".repeat(64);
-    check(&format!("def run(n¦); end\n{calls}run(false)"), "_");
+    check(&format!("def run(n¦); end\n{calls}run(false)"), "~Int32");
 }
 
 #[test]
@@ -130,16 +173,19 @@ fn deep_forwarding_stops_even_with_no_cycles() {
 }
 
 #[test]
-fn inherited_and_aliased_calls_do_not_change_the_original_parameter() {
+fn inherited_and_aliased_calls_reach_the_original_parameter() {
     const BASE: &str = "class Parent\n def convert(value¦); value; end\nend\n";
-    for child in [
-        "class Child < Parent; end",
-        "alias Child = Parent",
-        "class Child < Parent\n def convert(value); value; end\nend",
+    for (child, ty) in [
+        ("class Child < Parent; end", "~(Int32 | String)"),
+        ("alias Child = Parent", "~(Int32 | String)"),
+        (
+            "class Child < Parent\n def convert(value); value; end\nend",
+            "~Int32",
+        ),
     ] {
         check(
             &format!("{BASE}{child}\nParent.new.convert(1)\nChild.new.convert(\"str\")"),
-            "_",
+            ty,
         );
     }
 }
@@ -175,4 +221,45 @@ fn splat_restrictions_describe_elements_without_assuming_a_fixed_length() {
         "def f(**options : Int32)\n copy¦ = options\nend",
         "NamedTuple",
     );
+}
+
+fn ask(server: &mut Server, method: &str, text: &str, at: &str) -> Value {
+    let left = &text[..text.find(at).unwrap()];
+    server
+        .request(
+            json!({"id":1,"method":format!("textDocument/{method}"),"params":{
+                "textDocument":{"uri":"file:///main.cr"},
+                "position":position(left),
+                "context":{"includeDeclaration":false}
+            }}),
+        )
+        .unwrap()["result"]
+        .take()
+}
+
+// An edit inside one method can change a parameter type in another. The
+// types kept across the edit must follow it.
+#[test]
+fn an_edited_call_updates_the_parameter_it_reaches() {
+    let text = |arg: &str| {
+        format!(
+            "class One\n  def name; end\nend\nclass Two\n  def name; end\nend\ndef take(item)\n  item.name\nend\ndef run\n  take({arg}.new)\n  nil\nend\n"
+        )
+    };
+    let mut server = Server::default();
+    let first = text("One");
+    server.request(
+        json!({"method":"textDocument/didOpen","params":{"textDocument":{
+            "uri":"file:///main.cr","version":1,"text":first
+        }}}),
+    );
+    for (version, next) in [(2, "One"), (3, "Two"), (4, "One")] {
+        let now = text(next);
+        server.request(json!({"method":"textDocument/didChange","params":{
+            "textDocument":{"uri":"file:///main.cr","version":version},
+            "contentChanges":[{"text":now}]
+        }}));
+        let hover = ask(&mut server, "hover", &now, "item.name");
+        assert_eq!(hover["contents"]["value"], format!("item : ~{next}"));
+    }
 }

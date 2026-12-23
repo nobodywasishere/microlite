@@ -249,7 +249,8 @@ impl AnalysisHost {
             .byte_offset(pos)
             .filter(|&b| doc.byte_span(b, b).start == pos)
             .ok_or(InspectionError::InvalidPosition)?;
-        let ctx = self.analysis(uri, doc);
+        let mut ctx = self.analysis(uri, doc);
+        ctx.options.sample_callers = true;
         let node = ctx
             .token(byte)
             .filter(|n| {
