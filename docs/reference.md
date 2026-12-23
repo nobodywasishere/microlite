@@ -91,7 +91,7 @@ Inspection results and compact locations use one-based positions and workspace-r
 
 | Tool | Example arguments | Result |
 | --- | --- | --- |
-| `workspace_status` | `{"path":"src/app.cr"}` | Root, index readiness and entrypoints. An optional file checks program membership. A missing membership result means the graph could not establish it. |
+| `workspace_status` | `{"path":"src/app.cr"}` | Root, index readiness and entrypoints. Discovery lists the workspace-relative path of every file that no other file requires, including standalone examples and benchmarks. It leaves out spec suites, so a workspace containing only specs has an empty list and `program_root` is `spec`. Explicit mode lists the configured paths. An optional file checks program membership. A missing membership result means the graph could not establish it. |
 | `inspect_symbol` | `{"symbol":"App::Item#price"}` | Owner, declaration, documentation, hover, type evidence and direct reference count. Invalid cursors and unresolved names include a suggested lookup. |
 | `references` | `{"path":"src/item.cr","symbol":"price","compact":true,"snippets":true}` | Definitions and direct uses grouped by file. Omit snippets to save space. |
 | `call_hierarchy` | `{"symbol":"App::Item#price","direction":"incoming","depth":2}` | Resolved call sites. Defaults to outgoing and one level. Traversal stops at depth three, 32 methods or 200 edges. |
