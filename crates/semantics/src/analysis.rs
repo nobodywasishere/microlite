@@ -99,6 +99,10 @@ impl TypeEvidence {
 #[derive(Clone, Copy)]
 pub struct Options {
     pub compact_unknowns: bool,
+    /// Read calls in the same file to type a parameter. Off by default:
+    /// a reference search parses only part of a closed file, and nested
+    /// documents cannot see edits to the file they came from.
+    pub sample_callers: bool,
     renaming: bool,
 }
 
@@ -106,6 +110,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             compact_unknowns: true,
+            sample_callers: false,
             renaming: false,
         }
     }
@@ -1257,6 +1262,15 @@ impl<'a> Ctx<'a> {
             node.child_by_field_name("block").is_some(),
             |arm| self.call_on(node, arm, &name, external, depth),
         );
+        // An abstract method without a return type says nothing about its
+        // result, but the implementations an open receiver allows may agree.
+        let result = if target.name.has_unknown_arm()
+            && result.as_ref().is_none_or(|ty| ty.name.is_unknown())
+        {
+            self.structural_result(node).or(result)
+        } else {
+            result
+        };
         if let Some((left, _)) = self.comparison_chain(node, &name) {
             let left = self.receiver(left, depth + 1)?;
             let right = result?;

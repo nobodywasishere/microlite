@@ -427,8 +427,8 @@ abstract def load(key«_»)«_»
 #[test]
 fn use_the_resolved_method_body_at_local_calls_without_guessing_on_cycles() {
     check(
-        r#"def echo(input«_»)«_»
-  saved«_» = input
+        r#"def echo(input«~String»)«~String»
+  saved«~String» = input
   saved
 end
 copy«String» = echo("hi")
@@ -444,7 +444,7 @@ unknown«_» = cycle
 "#,
     );
     check(
-        r#"def choose(flag«_»)«Int32 | String»
+        r#"def choose(flag«~Bool»)«Int32 | String»
   flag ? 1 : "other"
 end
 result«Int32 | String» = choose(true)

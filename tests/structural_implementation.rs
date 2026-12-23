@@ -78,17 +78,23 @@ end
 def speak; end"#;
 
 #[test]
-fn unrelated_implementations_remain_visible_with_and_without_callers() {
-    for calls in [
-        "",
-        "greet(Dog.new)",
-        "greet(Cat.new)\ngreet(Speaker.new)",
-        "greet(false)\ngreet(unknown)",
+fn unrelated_implementations_remain_visible_whatever_callers_pass() {
+    for (calls, defined) in [
+        ("", vec![]),
+        ("greet(Dog.new)", vec![4]),
+        ("greet(Cat.new)\ngreet(Speaker.new)", vec![8, 11]),
+        ("greet(false)\ngreet(unknown)", vec![]),
     ] {
         let source = format!("def greet(animal)\n  animal.sp¦eak\nend\n{calls}");
         let (mut s, pos) = workspace(SPEAKERS, &source);
         assert_eq!(lines(&mut s, &pos), [4, 8, 11]);
-        assert_eq!(query(&mut s, &pos, "definition"), json!([]));
+        let found = query(&mut s, &pos, "definition")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["range"]["start"]["line"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(found, defined, "{calls}");
         assert_eq!(lines(&mut s, &pos), [4, 8, 11]);
     }
 }

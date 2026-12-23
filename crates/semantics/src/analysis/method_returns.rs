@@ -12,8 +12,8 @@ pub(super) type LocalBodies<'a> =
 
 impl<'a> Ctx<'a> {
     // Declaration hints can assume an unrestricted parameter's default.
-    // Overriding it only matters when it supplied an actual type. A default
-    // we cannot resolve provides no evidence to the method body.
+    // Overriding it only matters when it supplied the whole type. A partial
+    // type already leaves room for what this call passes.
     fn can_use_local_body(
         &self,
         call: Node<'a>,
@@ -45,7 +45,7 @@ impl<'a> Ctx<'a> {
                 !slots.contains(&i)
                     || p.child_by_field_name("type").is_some()
                     || crate::index::default_value(p).is_none()
-                    || self.hint_type(p).is_none()
+                    || self.hint_type(p).is_none_or(|ty| ty.name.has_unknown_arm())
             })
     }
 
@@ -93,7 +93,27 @@ impl<'a> Ctx<'a> {
             {
                 return None;
             }
-            self.hint_type(def)
+            let result = self.hint_type(def)?;
+            // Types sampled from callers always leave a result open. They
+            // describe the declaration, while this call binds its own
+            // arguments through the indexed summary.
+            let sampled = || {
+                def.child_by_field_name("params").is_some_and(|params| {
+                    params
+                        .named_children(&mut params.walk())
+                        // The answer must not depend on which hints an
+                        // earlier query happened to ask for.
+                        .any(|param| {
+                            param.child_by_field_name("type").is_none()
+                                && self.hint_type(param).is_some()
+                                && self.sampled(param)
+                        })
+                })
+            };
+            if result.name.has_unknown_arm() && sampled() {
+                return None;
+            }
+            Some(result)
         })
     }
 

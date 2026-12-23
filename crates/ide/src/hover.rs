@@ -55,18 +55,9 @@ pub fn hover(ctx: &Ctx<'_>, byte: usize) -> Option<Hover> {
             ctx.receiver(node, 0)
         };
         let example = ty.as_ref().and_then(|t| ctx.field_specialization(node, t));
-        let unknown = ty.as_ref().is_none_or(|t| t.name.is_unknown());
         let mut label = format!("{name} : {}", ctx.type_label(ty));
         if let Some((owner, result)) = example {
             label.push_str(&format!("\n\n# In {owner}\n{name} : {result}"));
-        } else if unknown
-            && node.kind() == "identifier"
-            && let Some(arg) = ctx.private_argument_example(node)
-        {
-            label.push_str(&format!(
-                "\n\n# At calls in this file\n{name} : {}",
-                ctx.type_label(Some(arg))
-            ));
         }
         label
     } else if let Some(def) = node.parent().filter(|n| {

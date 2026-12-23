@@ -866,21 +866,35 @@ end
 }
 
 #[test]
-fn forwarded_callers_do_not_change_declaration_completion_or_hover() {
+fn callers_in_the_file_supply_completions_for_a_parameter() {
     let src = "class One\n def one; end\nend\nclass Two\n def two; end\nend\ndef helper(value)\n value.¦\nend\n";
-    for callers in [
-        "def run(arg : One); helper(arg); end\ndef other(arg : Two); helper(arg); end",
-        "def relay(x); helper(x); end\n",
-        "def helper(value : Two); end\ndef run(arg : One); helper(arg); end",
+    for (callers, one) in [
+        ("def run(arg : One); helper(arg); end", true),
+        (
+            "def run(arg : One); helper(arg); end\nhelper(unknown)",
+            true,
+        ),
+        ("def relay(x); helper(x); end\n", false),
+        // Only the untyped overload can take a One.
+        (
+            "def helper(value : Two); end\ndef run(arg : One); helper(arg); end",
+            true,
+        ),
+        // Either overload can take an unknown value.
+        ("def helper(value : Two); end\nhelper(unknown)", false),
     ] {
         let result = query(&format!("{src}{callers}"));
-        assert!(result.items.is_empty(), "{callers} {:?}", result.labels());
+        assert_eq!(
+            result.labels().contains(&"one"),
+            one,
+            "{callers} {:?}",
+            result.labels()
+        );
     }
     let partial = format!("{src}def run(arg : One); helper(arg); end\nhelper(unknown)");
-    assert!(query(&partial).items.is_empty());
     assert_eq!(
         query(&partial.replace("value.¦", "¦value")).hover["contents"]["value"],
-        "value : _"
+        "value : ~One"
     );
     let cycle = src.replace(" value.¦", " helper(value)\n value.¦");
     assert!(query(&cycle).items.is_empty());
