@@ -525,6 +525,39 @@ fn nested_constructor_writes_supply_the_field_type() {
     }
 }
 
+#[test]
+fn references_to_a_field_include_its_later_writes() {
+    let source = "class Card\n def initialize(@caption : String?); end\n def clear; @caption = nil; end\n def read; @caption; end\nend";
+    for prefix in [
+        "class Card\n def initialize(@cap",
+        "class Card\n def initialize(@caption : String?); end\n def clear; @cap",
+        "class Card\n def initialize(@caption : String?); end\n def clear; @caption = nil; end\n def read; @cap",
+    ] {
+        let mut server = Server::default();
+        server.request(
+            json!({"method":"textDocument/didOpen","params":{"textDocument":{
+                "uri":"file:///main.cr", "version":1, "text":source
+            }}}),
+        );
+        let found = server
+            .request(json!({"id":1, "method":"textDocument/references","params":{
+                "textDocument":{"uri":"file:///main.cr"},
+                "position":{"line":prefix.matches('\n').count(),
+                    "character":prefix.rsplit('\n').next().unwrap().len()},
+                "context":{"includeDeclaration":true}
+            }}))
+            .unwrap();
+        let mut lines = found["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["range"]["start"]["line"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        lines.sort();
+        assert_eq!(lines, [1, 2, 3], "{prefix}");
+    }
+}
+
 // Crystal joins every write it can type without a caller, in any method.
 #[test]
 fn later_writes_extend_the_type_of_a_field() {
