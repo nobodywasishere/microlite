@@ -1190,3 +1190,193 @@ end"#;
         );
     }
 }
+
+#[test]
+fn hash_literals_specialize_both_keys_and_values_in_closed_methods() {
+    let lib = r#"class Builder
+  def index(key : K, value : V) forall K, V
+    {key => value, "fixed" => 1}
+  end
+  def alias_index(value : T) forall T
+    other = value
+    {"item" => other}
+  end
+  def annotated(value : T) forall T
+    {"item" => value} of String => Int32 | String
+  end
+end"#;
+    for (call, expected) in [
+        ("index(:key, true)", "Hash(String | Symbol, Bool | Int32)"),
+        (r#"index("key", 1)"#, "Hash(String, Int32)"),
+        (r#"alias_index("word")"#, "Hash(String, String)"),
+        (r#"annotated("word")"#, "Hash(String, Int32 | String)"),
+    ] {
+        assert_eq!(
+            query(
+                lib,
+                &format!("result = Builder.new.{call}\nres¦ult"),
+                "hover"
+            )["contents"]["value"],
+            format!("result : {expected}"),
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn hash_literals_follow_captured_writes_and_yielded_values() {
+    let lib = r#"def captured(x)
+  y = x
+  f = ->{ y = "s"; nil }
+  f.call
+  {1 => y}
+end
+def yielded
+  {"a" => yield}
+end
+def rows(x)
+  {"a" => [x]}
+end
+def list(x)
+  [{x => 1}]
+end
+def nested(x)
+  {"a" => {x => 'c'}}
+end"#;
+    for (call, expected) in [
+        // The proc can write the variable before the hash reads it.
+        ("captured(1)", "Hash(Int32, _)"),
+        ("yielded { 1.5 }", "Hash(String, Float64)"),
+        ("rows(1)", "Hash(String, Array(Int32))"),
+        ("list(1)", "Array(Hash(Int32, Int32))"),
+        ("nested(1)", "Hash(String, Hash(Int32, Char))"),
+    ] {
+        assert_eq!(
+            query(lib, &format!("result = {call}\nres¦ult"), "hover")["contents"]["value"],
+            format!("result : {expected}"),
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn array_return_summaries_keep_arguments_at_the_call_site() {
+    let lib = r#"def build(x : T) forall T
+  [x]
+end
+def mixed(x : T) forall T
+  [x, 1]
+end
+def nested(x : T) forall T
+  [[x]]
+end
+def restricted(x : Int32)
+  [x]
+end"#;
+    for (expression, expected) in [
+        ("build(\"ok\")", "Array(String)"),
+        ("mixed(\"ok\")", "Array(Int32 | String)"),
+        ("nested(1)", "Array(Array(Int32))"),
+        ("restricted(1)", "Array(Int32)"),
+    ] {
+        for (dependency, inline) in [(lib, ""), ("", lib)] {
+            let source = format!("{inline}\nresult = {expression}\nres¦ult");
+            assert_eq!(
+                query(dependency, &source, "hover")["contents"]["value"],
+                format!("result : {expected}"),
+                "{expression}, inline = {}",
+                !inline.is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn array_return_summaries_follow_writes_to_their_elements() {
+    let lib = r#"def uncond(x)
+  x = "s"
+  [x]
+end
+def cond(x)
+  x = "s" if x == 1
+  [x]
+end
+def loop_write(x)
+  while x == 1
+    x = 'c'
+  end
+  [x]
+end
+def captured(x)
+  f = ->{ x = "s"; nil }
+  f.call
+  [x]
+end
+def fields(x)
+  x = "s"
+  [{x, 1}]
+end
+def alias_of(x)
+  y = x
+  [y]
+end
+def yielded
+  [yield]
+end"#;
+    for (call, expected) in [
+        ("uncond(1)", "Array(String)"),
+        ("cond(1)", "Array(Int32 | String)"),
+        ("loop_write(1)", "Array(Char | Int32)"),
+        // The proc can write the parameter before the array reads it.
+        ("captured(1)", "Array(_)"),
+        ("fields(1)", "Array({String, Int32})"),
+        ("alias_of(1)", "Array(Int32)"),
+        ("yielded { 1.5 }", "Array(Float64)"),
+    ] {
+        assert_eq!(
+            query(lib, &format!("result = {call}\nres¦ult"), "hover")["contents"]["value"],
+            format!("result : {expected}"),
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn returned_literals_keep_their_container_when_an_element_is_unresolved() {
+    let lib = r#"class Holder
+  def item
+    'c'
+  end
+  def list
+    [item, 1]
+  end
+end
+def splat(x)
+  [*[1], x]
+end
+def paren(x)
+  [(x)]
+end
+def either(x)
+  [x || "s"]
+end
+def pair(x)
+  f = ->{ x = "s"; nil }
+  f.call
+  {x, {x, 1}, 'c'}
+end"#;
+    for (call, expected) in [
+        ("Holder.new.list", "Array(Char | Int32)"),
+        ("splat(1)", "Array(_)"),
+        ("paren(1)", "Array(_)"),
+        ("either(1)", "Array(_)"),
+        // The proc can write the parameter before the tuple reads it.
+        ("pair(1)", "{_, _, Char}"),
+    ] {
+        assert_eq!(
+            query(lib, &format!("result = {call}\nres¦ult"), "hover")["contents"]["value"],
+            format!("result : {expected}"),
+            "{call}"
+        );
+    }
+}

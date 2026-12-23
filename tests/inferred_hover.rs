@@ -307,7 +307,11 @@ end"#;
 #[test]
 fn declaration_hover_shares_parameter_and_result_types_with_inlay_inference() {
     for (source, expected) in [
-        ("def ec¦ho(value); value; end\necho(42)", "def echo(value)"),
+        (
+            "def ec¦ho(value); value; end\necho(42)",
+            "def echo(value : ~Int32) : ~Int32",
+        ),
+        ("def ec¦ho(value); value; end", "def echo(value)"),
         (
             "private def te¦xt(\n  str = \"hi\",\n  times : Int32 = 2\n); str; end",
             "private def text(\n  str : String = \"hi\",\n  times : Int32 = 2\n) : String",
@@ -364,7 +368,7 @@ fn closed_callers_see_partial_results_and_hover_reads_inferred_local_bindings() 
     let source = "class Box\n  def save\n    @@co¦unt = 5\n  end\nend";
     assert_eq!(
         hover(source, "", true)["contents"]["value"],
-        "@@count : Int32"
+        "@@count : Int32?"
     );
 }
 
@@ -1060,19 +1064,16 @@ fn qualified_type_paths_follow_included_constants() {
 }
 
 #[test]
-fn private_parameter_examples_are_local_to_resolved_calls() {
+fn hover_on_a_parameter_shows_what_callers_pass() {
     let source =
         "class Store\n  private def put(item)\n    it¦em\n  end\n  def run\n    put(1)\n  end\nend";
     let h = hover(source, "", true);
-    assert!(
-        h["contents"]["value"]
-            .as_str()
-            .unwrap()
-            .contains("item : Int32"),
-        "{h}"
-    );
+    assert_eq!(h["contents"]["value"], "item : ~Int32");
     let two = source.replace("put(1)", "put(1)\n    put(false)");
-    assert_eq!(hover(&two, "", true)["contents"]["value"], "item : _");
+    assert_eq!(
+        hover(&two, "", true)["contents"]["value"],
+        "item : ~(Bool | Int32)"
+    );
 }
 
 #[test]

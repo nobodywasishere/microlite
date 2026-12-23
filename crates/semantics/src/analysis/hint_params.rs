@@ -39,57 +39,137 @@ fn input_value(mut value: Node) -> Option<Node> {
 }
 
 impl<'a> Ctx<'a> {
-    /// Show an example separately from the declaration type. Same-file
-    /// calls cannot establish the contract of a reopened class.
-    pub fn private_argument_example(&self, node: Node<'a>) -> Option<Receiver> {
-        let id = self.binding(node, self.doc.source(node))?;
-        let param = id.parent()?;
-        if param.kind() != "param" || param.child_by_field_name("type").is_some() {
-            return None;
+    // Calls in this file show what a parameter receives. Other files can
+    // pass something else, so the caller always keeps the result open.
+    // A splat collects the arguments of one call into a tuple.
+    pub(super) fn argument_types(&self, param: Node<'a>) -> Vec<Receiver> {
+        let mut found = vec![];
+        let splat = param.kind() != "param";
+        if !self.options.sample_callers
+            || self.expansion.is_some()
+            || self.doc.template.is_some()
+            || self.doc.macro_context(param)
+        {
+            return found;
         }
-        let def = param.parent()?.parent()?;
-        let method = self.declared_method(def.child_by_field_name("name")?)?;
-        if !method.private || method.generated || method.name == "initialize" {
-            return None;
-        }
-        let slot = method
-            .parameters
-            .iter()
-            .position(|p| p.name == self.doc.source(id))?;
-        let mut example = None;
-        for (i, (start, name)) in self.doc.text.match_indices(&method.name).enumerate() {
-            if i >= 64 || (self.cancelled)() {
-                return None;
+        let Some((_, def)) = param
+            .child_by_field_name("name")
+            .filter(|id| id.kind() == "identifier")
+            .zip(param.parent().and_then(|list| list.parent()))
+        else {
+            return found;
+        };
+        let Some(method) = def
+            .child_by_field_name("name")
+            .and_then(|name| self.declared_method(name))
+            .filter(|method| !method.generated)
+        else {
+            return found;
+        };
+        let list = param.parent().unwrap();
+        let Some(slot) = list
+            .named_children(&mut list.walk())
+            .filter(crate::index::has_parameter_slot)
+            .position(|p| p == param)
+        else {
+            return found;
+        };
+        let name = if method.name == "initialize" {
+            "new"
+        } else {
+            &method.name
+        };
+        self.queries.deps.borrow_mut().sample_calls(name);
+        let root = self.doc.tree.root_node();
+        for start in crate::syntax::offsets(&self.doc.text, name).take(Limits::HINT_CALLS) {
+            if (self.cancelled)() {
+                return vec![];
             }
-            let Some(token) = self
-                .doc
-                .tree
-                .root_node()
+            // A recursive call passes on what the method already received.
+            if def.byte_range().contains(&start) {
+                continue;
+            }
+            let Some((token, call)) = root
                 .named_descendant_for_byte_range(start, start + name.len())
+                .and_then(|token| Some((token, token.parent()?)))
+                .filter(|(token, call)| {
+                    call.kind() == "call" && call.child_by_field_name("method") == Some(*token)
+                })
             else {
                 continue;
             };
-            let Some(call) = token
-                .parent()
-                .filter(|p| p.kind() == "call" && p.child_by_field_name("method") == Some(token))
-            else {
+            let targets = self.candidate_targets(token, token.start_byte());
+            if !matches!(targets.as_slice(), [(_, d)] if std::ptr::eq(*d, method)) {
                 continue;
+            }
+            // Following a parameter to its own callers could visit the file.
+            let ty = if splat {
+                call.child_by_field_name("arguments")
+                    .is_none_or(|args| !self.open_input(args))
+                    .then(|| self.variadic_tuple(call, method, slot, 0, None))
+                    .flatten()
+                    // An empty call says nothing about the elements.
+                    .filter(|ty| !matches!(ty.name.as_str(), "{}" | "NamedTuple()"))
+            } else {
+                crate::parameters::argument_for(self.doc, call, method, slot)
+                    .flatten()
+                    .filter(|&arg| !self.open_input(arg))
+                    .and_then(|arg| self.hint_type(arg))
             };
-            let targets = self.candidate_targets(token, start);
-            if !targets.iter().any(|(_, d)| std::ptr::eq(*d, method)) {
-                continue;
+            if let Some(ty) = ty.filter(|ty| !ty.name.has_unknown_arm())
+                && !found.contains(&ty)
+            {
+                found.push(ty);
             }
-            if targets.len() != 1 {
-                return None;
-            }
-            let arg = crate::parameters::argument_for(self.doc, call, method, slot)??;
-            let ty = self.hint_type(arg)?;
-            if ty.name.has_unknown_arm() || example.as_ref().is_some_and(|old| old != &ty) {
-                return None;
-            }
-            example = Some(ty);
         }
-        example
+        found
+    }
+
+    pub(super) fn splat_container(&self, read: Node<'a>) -> Option<&'static str> {
+        match self.local(read)?.parent()?.kind() {
+            "splat_param" => Some("Tuple"),
+            "double_splat_param" => Some("NamedTuple"),
+            _ => None,
+        }
+    }
+
+    // Whether an argument reads a parameter without a type or default.
+    fn open_input(&self, arg: Node<'a>) -> bool {
+        let mut pending = vec![arg];
+        while let Some(node) = pending.pop() {
+            if node.kind() == "identifier"
+                && self
+                    .local(node)
+                    .and_then(super::binding_parent)
+                    .is_some_and(|p| {
+                        super::hints::parameter(p.kind())
+                            && p.child_by_field_name("type").is_none()
+                            && default_value(p).is_none()
+                    })
+            {
+                return true;
+            }
+            pending.extend(node.named_children(&mut node.walk()));
+        }
+        false
+    }
+
+    pub(super) fn with_arguments(
+        &self,
+        param: Node<'a>,
+        known: Option<Receiver>,
+        passed: Vec<Receiver>,
+    ) -> Option<Receiver> {
+        self.queries.deps.borrow_mut().sampled_parameter(param.id());
+        let mut result = Results::new(&self.paths);
+        if let Some(known) = known {
+            result.add_type(Some(known))?;
+        }
+        for ty in passed {
+            result.add_type(Some(ty))?;
+        }
+        result.add(UNKNOWN, false)?;
+        result.finish()
     }
 
     pub(super) fn hint_parameter(&self, param: Node<'a>) -> Option<Receiver> {
@@ -132,7 +212,20 @@ impl<'a> Ctx<'a> {
         if let Some(value) = default
             && value.kind() != "nil"
         {
-            return self.hint_type(value).filter(|ty| ty.name != "Nil");
+            let ty = self.hint_type(value).filter(|ty| ty.name != "Nil");
+            // A default says nothing about the other values callers pass.
+            let mut passed = self.argument_types(param);
+            if let Some(ty) = &ty {
+                let arms = unions::members(&ty.name);
+                passed.retain(|p| {
+                    p.class || !unions::members(&p.name).iter().all(|a| arms.contains(a))
+                });
+            }
+            return if passed.is_empty() {
+                ty
+            } else {
+                self.with_arguments(param, ty, passed)
+            };
         }
         let name = self.doc.source(method.child_by_field_name("name")?);
         let required = if !owner.name.is_empty()
@@ -140,9 +233,18 @@ impl<'a> Ctx<'a> {
             && let Some(ty) = self.inherited_parameter(param, &owner, name)
         {
             ty
+        } else if let Some(ty) = self
+            .parameter_requirement(method, id)
+            .or_else(|| self.structural_receiver(id))
+        {
+            // The operations in the body hold for every caller.
+            ty
         } else {
-            self.parameter_requirement(method, id)
-                .or_else(|| self.structural_receiver(id))?
+            let passed = self.argument_types(param);
+            if passed.is_empty() {
+                return None;
+            }
+            self.with_arguments(param, None, passed)?
         };
         if default.is_some() {
             return Some(self.paths.member(&unions::optional(&required.name)?));

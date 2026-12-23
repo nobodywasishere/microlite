@@ -64,7 +64,7 @@ impl<'a> Ctx<'a> {
         end: usize,
         hints: &mut Vec<InlayHint>,
     ) {
-        let visible = |id: Node| {
+        let binding_visible = |id: Node| {
             let byte = id.end_byte();
             (start..end).contains(&byte)
                 && !id.is_missing()
@@ -73,10 +73,68 @@ impl<'a> Ctx<'a> {
                 && self.doc.source(id) != "_"
                 && !in_text(id)
                 && self.doc.in_code(id.start_byte())
+        };
+        // Inline compile-time statements are evaluated as macro ASTs, not
+        // runtime Crystal values. Use the same evidence as macro hover, and
+        // never fall through to the runtime hint path for these bindings.
+        if (node.kind() == "assign" || parameter(node.kind()))
+            && self.doc.macro_context(node)
+            && ancestors(node).any(|n| match n.kind() {
+                "macro_statement" => true,
+                "macro_if" | "macro_elsif" | "macro_unless" | "macro_for" => n
+                    .child_by_field_name("cond")
+                    .is_some_and(|cond| cond.byte_range().contains(&node.start_byte())),
+                _ => false,
+            })
+        {
+            let mut add = |id: Node<'a>| {
+                if id.kind() == "identifier"
+                    && binding_visible(id)
+                    && let Some(ty) = self.macro_local_type(id)
+                {
+                    hints.push(InlayHint {
+                        position: self.doc.span(id).end,
+                        label: HintLabel::Type(ty),
+                    });
+                }
+            };
+            match node.kind() {
+                "assign" => {
+                    for lhs in node
+                        .children_by_field_name("lhs", &mut node.walk())
+                        .filter(Node::is_named)
+                    {
+                        let id = crate::index::flow::write_target(lhs);
+                        if id.kind() == "identifier"
+                            && binding_visible(id)
+                            && !self
+                                .bindings(id, id.start_byte())
+                                .iter()
+                                .any(|prior| self.doc.source(*prior) == self.doc.source(id))
+                        {
+                            add(id);
+                        }
+                    }
+                }
+                kind if parameter(kind) && node.child_by_field_name("type").is_none() => {
+                    if let Some(id) = node.child_by_field_name("name") {
+                        add(id);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        let visible = |id: Node| {
+            binding_visible(id)
                 && !ancestors(id).any(|n| {
                     matches!(
                         n.kind(),
-                        "macro_def" | "macro_expression" | "macro_var" | "macro_for"
+                        "macro_def"
+                            | "macro_expression"
+                            | "macro_statement"
+                            | "macro_var"
+                            | "macro_for"
                     )
                 })
         };
@@ -184,12 +242,12 @@ impl<'a> Ctx<'a> {
                     if matches!(id.kind(), "instance_var" | "class_var") && self.typed_field(id) {
                         continue;
                     }
-                    let ty = if node.kind() == "op_assign" {
-                        None
-                    } else if id.kind() == "identifier" {
-                        self.hint_type(id)
-                    } else {
+                    let ty = if id.kind() == "constant" {
                         self.assignment_type(node, id, |rhs| self.hint_type(rhs))
+                    } else if node.kind() == "op_assign" && id.kind() == "identifier" {
+                        None
+                    } else {
+                        self.assigned_type(id)
                     };
                     add(id, ty);
                 }

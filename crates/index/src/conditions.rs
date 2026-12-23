@@ -125,15 +125,27 @@ fn arm_guard<'a>(
         Limits::hit("INDEX_GUARD_ARMS");
         return None;
     }
-    if subject.is_some_and(|s| !same(s)) {
-        return None;
-    }
+    // Each pattern in a tuple tests the value in the same position.
+    let slot = match subject {
+        Some(s) if s.kind() == "tuple" => Some(
+            s.named_children(&mut s.walk())
+                .filter(|n| !n.is_extra())
+                .take(Limits::INDEX_TUPLE_WIDTH)
+                .position(same)?,
+        ),
+        Some(s) if !same(s) => return None,
+        _ => None,
+    };
     arm.children_by_field_name("cond", &mut arm.walk())
         .take_while(|test| test.end_byte() <= byte)
         .map(|test| {
             if subject.is_none() {
                 return guard(doc, test, yes, same, 0);
             }
+            let test = match slot {
+                Some(slot) => tuple_pattern(doc, test, slot, yes)?,
+                None => test,
+            };
             match test.kind() {
                 "constant" | "generic_instance_type" => {
                     Some(Guard::Pattern(doc.source(test).into(), yes))
@@ -144,6 +156,28 @@ fn arm_guard<'a>(
         })
         .reduce(|l, r| combine(l, r, !yes))
         .flatten()
+}
+
+// A failed tuple pattern excludes one value only when no other position
+// could have failed instead.
+fn tuple_pattern<'a>(doc: &Document, test: Node<'a>, slot: usize, yes: bool) -> Option<Node<'a>> {
+    if test.kind() != "tuple" {
+        return None;
+    }
+    let mut cursor = test.walk();
+    let mut patterns = test.named_children(&mut cursor).filter(|n| !n.is_extra());
+    if yes {
+        return patterns.nth(slot);
+    }
+    let mut found = None;
+    for (i, pattern) in patterns.enumerate() {
+        if i == slot {
+            found = Some(pattern);
+        } else if doc.source(pattern) != "_" {
+            return None;
+        }
+    }
+    found
 }
 
 // A limited probe is inconclusive. Only charge its limit if we actually
@@ -567,6 +601,44 @@ fn writes_from<'a>(
     Some(live)
 }
 
+/// Whether a proc in this body assigns the named variable of its method.
+pub(super) fn captured(doc: &Document, body: Node, name: &str) -> bool {
+    if !doc.source(body).contains("->") {
+        return false;
+    }
+    let mut pending = vec![body];
+    while let Some(node) = pending.pop() {
+        if node.kind() == "proc" && captures_write(doc, node, name) {
+            return true;
+        }
+        if may_write(doc, node, name) {
+            pending.extend(node.named_children(&mut node.walk()));
+        }
+    }
+    false
+}
+
+fn captures_write(doc: &Document, proc: Node, name: &str) -> bool {
+    if !may_write(doc, proc, name) || shadows(doc, proc, name) {
+        return false;
+    }
+    let mut pending = vec![proc];
+    while let Some(node) = pending.pop() {
+        if matches!(node.kind(), "assign" | "op_assign")
+            && node
+                .children_by_field_name("lhs", &mut node.walk())
+                .any(|lhs| doc.source(super::flow::write_target(lhs)) == name)
+        {
+            return true;
+        }
+        pending.extend(
+            node.named_children(&mut node.walk())
+                .filter(|n| !shadows(doc, *n, name) && may_write(doc, *n, name)),
+        );
+    }
+    false
+}
+
 fn shadows(doc: &Document, block: Node, name: &str) -> bool {
     block.child_by_field_name("params").is_some_and(|params| {
         params.named_children(&mut params.walk()).any(|p| {
@@ -779,6 +851,9 @@ fn follow<'a>(
                 merge(live, exits.nexts);
             }
         }
+        // The proc can run at any later point, so no list of assignments
+        // describes the variable from here on.
+        "proc" if captures_write(doc, node, name) => return None,
         "out" if node.named_child(0).is_some_and(|id| doc.source(id) == name) => return None,
         "identifier" if doc.source(node) == "raise" => live.clear(),
         "return" => live.clear(),

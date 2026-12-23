@@ -155,6 +155,9 @@ pub enum Summary {
         index: usize,
         default: Option<TypeRef>,
     },
+    // Keep the key and value expressions of an unannotated hash separate
+    // so both can be specialized at the call site.
+    HashOf(Box<[Summary; 2]>),
 }
 
 impl Summary {
@@ -224,7 +227,8 @@ impl Summary {
                     field.rebind(paths);
                 }
             }
-            Indexed { operands, .. }
+            HashOf(operands)
+            | Indexed { operands, .. }
             | LoopUpdate { operands, .. }
             | LogicalAssignment { operands, .. } => {
                 for operand in operands.iter_mut() {
@@ -267,6 +271,17 @@ pub struct Parameter {
 pub enum LazyField {
     OrAssign,
     Getter,
+    /// A write nested inside a constructor, such as in a branch.
+    Nested,
+    /// A write in a block or another method. The object can exist without it.
+    Later,
+}
+
+impl LazyField {
+    /// These writes add to a field's type without declaring the field.
+    pub fn is_write(self) -> bool {
+        matches!(self, Self::Nested | Self::Later)
+    }
 }
 
 // Most declarations need no source after indexing. Share a single
@@ -1078,6 +1093,14 @@ fn summarize_input<'a>(
         "tuple" => summarize_tuple(expr, |field| {
             summarize_input(paths, doc, method, body, field, depth + 1, budget)
         }),
+        "hash" => summarize_hash(paths, doc, expr, |field| {
+            summarize_input(paths, doc, method, body, field, depth + 1, budget)
+        })
+        .or_else(|| literal_summary(paths, doc, expr).map(Summary::Named)),
+        "array" => summarize_array(paths, doc, expr, |element| {
+            summarize_input(paths, doc, method, body, element, depth + 1, budget)
+        })
+        .or_else(|| literal_summary(paths, doc, expr).map(Summary::Named)),
         "instance_var" | "class_var" | "constant" => returns::collect(paths, doc, method, expr),
         "call" if cast_target(doc, expr).is_some() => summarize_expr(paths, doc, method, expr),
         // Follow the receiver using the same reaching writes, casts and
@@ -1183,14 +1206,37 @@ fn summarize(paths: &Interner, doc: &Document, method: Node) -> Option<Summary> 
         // Project one reaching assignment per returned field. Recursively
         // chasing locals here would multiply work by the width of the tuple.
         if expr.kind() == "tuple" || flow::exit_tuple(expr) {
+            let captured = |node: Node| {
+                node.kind() == "identifier" && conditions::captured(doc, body, doc.source(node))
+            };
             let tuple = summarize_tuple(expr, |field| {
+                if captured(field) {
+                    return None;
+                }
                 if !is_local(field) {
-                    return summarize_value(paths, doc, method, field, 1);
+                    // A nested tuple has no reaching writes of its own.
+                    if field.kind() == "tuple"
+                        && mentions(field, &|node| is_local(node) || captured(node))
+                    {
+                        return None;
+                    }
+                    return summarize_value(paths, doc, method, field, 1).or_else(|| {
+                        // A bare name can be a call on the receiver.
+                        matches!(
+                            field.kind(),
+                            "identifier" | "instance_var" | "class_var" | "call"
+                        )
+                        .then(|| returns::collect(paths, doc, method, field))?
+                    });
                 }
                 let value = conditions::assigned_before(doc, body, field, &mut tuple_steps)?;
                 summarize_value(paths, doc, method, value, 1)
             });
             add_alternative(&mut arms, tuple.unwrap_or(Summary::Unknown))?;
+            continue;
+        }
+        if expr.kind() == "identifier" && conditions::captured(doc, body, doc.source(expr)) {
+            add_alternative(&mut arms, Summary::Unknown)?;
             continue;
         }
         let local = is_local(expr);
@@ -1666,6 +1712,14 @@ fn summarize_value(
                 ]),
             })
         }
+        "array" | "hash" => {
+            let body = method.child_by_field_name("body")?;
+            let mut budget = Steps::new(
+                crate::deferred::budget(Limits::INDEX_OPERAND_STEPS),
+                "INDEX_OPERAND_STEPS",
+            );
+            summarize_item(paths, doc, method, body, expr, depth, &mut budget)
+        }
         kind if kind == "tuple" || flow::exit_tuple(expr) => summarize_tuple(expr, |field| {
             summarize_value(paths, doc, method, field, depth + 1)
         }),
@@ -1721,6 +1775,138 @@ pub fn argument_summary(
         }
     }
     None
+}
+
+fn mentions<'a>(expr: Node<'a>, wanted: &impl Fn(Node<'a>) -> bool) -> bool {
+    let mut pending = vec![expr];
+    while let Some(node) = pending.pop() {
+        if wanted(node) {
+            return true;
+        }
+        pending.extend(node.named_children(&mut node.walk()));
+    }
+    false
+}
+
+// An item of a returned literal. Unlike a block's own input, it can hold
+// the block's result.
+fn summarize_item<'a>(
+    paths: &Interner,
+    doc: &'a Document,
+    method: Node<'a>,
+    body: Node<'a>,
+    item: Node<'a>,
+    depth: u8,
+    budget: &mut Steps,
+) -> Option<Summary> {
+    if depth > crate::deferred::depth(Limits::INDEX_VALUE_DEPTH) {
+        Limits::hit("INDEX_VALUE_DEPTH");
+        return None;
+    }
+    match item.kind() {
+        "yield" => Some(Summary::BlockResult),
+        "array" => summarize_array(paths, doc, item, |element| {
+            summarize_item(paths, doc, method, body, element, depth + 1, budget)
+        })
+        .or_else(|| literal_summary(paths, doc, item).map(Summary::Named)),
+        "hash" => summarize_hash(paths, doc, item, |field| {
+            summarize_item(paths, doc, method, body, field, depth + 1, budget)
+        })
+        .or_else(|| literal_summary(paths, doc, item).map(Summary::Named)),
+        "identifier" => {
+            summarize_input(paths, doc, method, body, item, depth, budget).or_else(|| {
+                // Without a write or a parameter, the name calls a method.
+                let writes = conditions::writes(doc, body, item, budget, false)?;
+                (writes.as_slice() == [None]
+                    && argument_summary(paths, doc, method, doc.source(item)).is_none())
+                .then(|| returns::collect(paths, doc, method, item))?
+            })
+        }
+        _ => summarize_input(paths, doc, method, body, item, depth, budget),
+    }
+}
+
+// An explicitly typed hash already specifies its result. For a plain
+// literal, join keys and values independently, including unresolved items.
+fn summarize_hash<'a>(
+    paths: &Interner,
+    doc: &Document,
+    expr: Node<'a>,
+    mut summarize: impl FnMut(Node<'a>) -> Option<Summary>,
+) -> Option<Summary> {
+    if expr.has_error()
+        || expr.child_by_field_name("of_key").is_some()
+        || Limits::reached(
+            "LITERAL_ITEMS",
+            expr.named_child_count() > Limits::LITERAL_ITEMS,
+        )
+    {
+        return None;
+    }
+    let mut keys = Vec::new();
+    let mut values = Vec::new();
+    let mut all_literal = true;
+    for entry in expr
+        .named_children(&mut expr.walk())
+        .filter(|n| !n.is_extra())
+    {
+        if entry.kind() != "hash_entry" {
+            return None;
+        }
+        for (index, arms) in [(0, &mut keys), (1, &mut values)] {
+            let field = entry.named_child(index)?;
+            let value = summarize(field).unwrap_or(Summary::Unknown);
+            all_literal &= matches!(&value, Summary::Named(ty) if literal_summary(paths, doc, field).as_ref() == Some(ty));
+            add_alternative(arms, value)?;
+        }
+    }
+    // Keep the compact literal summary for fully literal hashes.
+    if keys.is_empty() || all_literal {
+        return None;
+    }
+    Some(Summary::HashOf(Box::new([
+        alternatives(keys).unwrap_or(Summary::Unknown),
+        alternatives(values).unwrap_or(Summary::Unknown),
+    ])))
+}
+
+// An explicitly typed array already specifies its result. For a plain
+// literal, join the elements, including unresolved ones, so the caller can
+// specialize them. Splats keep the literal's own summary.
+fn summarize_array<'a>(
+    paths: &Interner,
+    doc: &Document,
+    expr: Node<'a>,
+    mut summarize: impl FnMut(Node<'a>) -> Option<Summary>,
+) -> Option<Summary> {
+    if expr.has_error()
+        || expr.child_by_field_name("of").is_some()
+        || Limits::reached(
+            "LITERAL_ITEMS",
+            expr.named_child_count() > Limits::LITERAL_ITEMS,
+        )
+    {
+        return None;
+    }
+    let mut arms = Vec::new();
+    let mut resolved = false;
+    for element in expr
+        .named_children(&mut expr.walk())
+        .filter(|n| !n.is_extra())
+    {
+        if element.kind() == "splat" {
+            return None;
+        }
+        let value = summarize(element).unwrap_or(Summary::Unknown);
+        resolved |= match &value {
+            Summary::Unknown => false,
+            Summary::Named(ty) => literal_summary(paths, doc, element).as_ref() != Some(ty),
+            _ => true,
+        };
+        add_alternative(&mut arms, value)?;
+    }
+    // Keep the compact literal summary unless an element adds evidence.
+    resolved.then(|| Summary::ArrayOf(Box::new(alternatives(arms).unwrap_or(Summary::Unknown))))
 }
 
 fn summarize_tuple<'a>(
@@ -1867,23 +2053,26 @@ fn single_block_value(call: Node) -> Option<Node> {
 
 // Only retain evidence that survives closing the document. A parameter's
 // restriction describes the incoming value, not an arbitrary later write.
-fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<Summary> {
+fn field_initializer(paths: &Interner, doc: &Document, node: Node, id: Node) -> Option<Summary> {
     let mut rhs = match node.kind() {
         "param" => node
             .children_by_field_name("default", &mut node.walk())
             .find(Node::is_named)?,
         "assign" | "op_assign" => {
-            for key in ["lhs", "rhs"] {
-                if node
-                    .children_by_field_name(key, &mut node.walk())
+            let single = ["lhs", "rhs"].iter().all(|key| {
+                node.children_by_field_name(key, &mut node.walk())
                     .filter(Node::is_named)
                     .count()
-                    != 1
-                {
-                    return None;
+                    == 1
+            });
+            if single {
+                node.child_by_field_name("rhs")?
+            } else {
+                match flow::assigned(node, id)? {
+                    flow::Assigned::Direct(value) => value,
+                    flow::Assigned::Unpack(..) => return None,
                 }
             }
-            node.child_by_field_name("rhs")?
         }
         _ => return None,
     };
@@ -1892,21 +2081,28 @@ fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<Sum
         rhs = rhs.child_by_field_name("rhs")?;
     }
     if rhs.kind() == "identifier" && node.kind() == "assign" {
-        let body = node.parent()?;
-        let params = body.parent()?.child_by_field_name("params")?;
+        let method = syntax::ancestors(rhs).find(|n| n.kind() == "method_def")?;
+        let body = method.child_by_field_name("body")?;
         let name = doc.source(rhs);
-        let param = params.named_children(&mut params.walk()).find(|p| {
-            p.kind() == "param"
-                && p.child_by_field_name("name")
-                    .is_some_and(|id| doc.source(id) == name)
-        })?;
-        if matches!(
-            conditions::reaching_writes(doc, body, name)?.as_slice(),
-            [None]
-        ) {
-            return declared_type(paths, doc, param).map(Summary::Named);
-        }
-        return None;
+        let mut budget = Limits::INDEX_WRITE_STEPS;
+        return match conditions::writes_before(doc, body, rhs, &mut budget)?.as_slice() {
+            [None] => {
+                let params = method.child_by_field_name("params")?;
+                let param = params.named_children(&mut params.walk()).find(|p| {
+                    p.kind() == "param"
+                        && p.child_by_field_name("name")
+                            .is_some_and(|id| doc.source(id) == name)
+                })?;
+                declared_type(paths, doc, param).map(Summary::Named)
+            }
+            [Some(id)] => match flow::assigned(flow::binding_parent(*id)?, *id)? {
+                flow::Assigned::Direct(value) => {
+                    initializer_type(paths, doc, value).map(Summary::Named)
+                }
+                flow::Assigned::Unpack(..) => None,
+            },
+            _ => None,
+        };
     }
     if matches!(rhs.kind(), "if" | "unless" | "case" | "conditional") {
         let flow = flow::Flow::expression(doc, rhs)?;
@@ -2100,6 +2296,86 @@ impl Index {
         self.declare(doc, node, id, owner, kind);
     }
 
+    // Crystal joins the values assigned to a field in every method. Record
+    // the remaining writes, including those in branches and blocks. A field
+    // with a written type needs no other evidence.
+    fn field_writes(&mut self, doc: &Document, method: Node, owner: &str, declared: &[usize]) {
+        if !doc.source(method).contains('@') {
+            return;
+        }
+        let instance = method.child_by_field_name("class").is_none();
+        let constructor = instance
+            && method
+                .child_by_field_name("name")
+                .is_some_and(|id| doc.source(id) == "initialize");
+        let mut pending = vec![method];
+        while let Some(node) = pending.pop() {
+            if node.is_error()
+                || matches!(node.kind(), "param_list")
+                || node.kind().starts_with("macro_")
+            {
+                continue;
+            }
+            let logical = match node.kind() {
+                "assign" => Some(None),
+                "op_assign" => logical_assignment(doc, node).map(Some),
+                _ => None,
+            };
+            if let Some(logical) = logical {
+                for id in node
+                    .children_by_field_name("lhs", &mut node.walk())
+                    .filter(|id| {
+                        (instance && id.kind() == "instance_var" || id.kind() == "class_var")
+                            && !id.is_missing()
+                            && !declared.contains(&id.id())
+                    })
+                {
+                    let lazy = match logical {
+                        Some(false) if id.kind() == "instance_var" => LazyField::OrAssign,
+                        // A block may never run, which leaves the field nil.
+                        _ if constructor
+                            && id.kind() == "instance_var"
+                            && !syntax::ancestors(id).take_while(|&n| n != method).any(|n| {
+                                matches!(n.kind(), "block" | "proc" | "while" | "until")
+                            }) =>
+                        {
+                            LazyField::Nested
+                        }
+                        _ => LazyField::Later,
+                    };
+                    let name = doc.source(id);
+                    let ty = field_initializer(&self.paths, doc, node, id);
+                    let known = self.fields.get(owner).is_some_and(|ids| {
+                        ids.iter().map(|&i| &self.declarations[i]).any(|d| {
+                            d.name == name
+                                && (d.field_restriction || d.lazy_field == Some(lazy) && d.ty == ty)
+                        })
+                    });
+                    if known {
+                        continue;
+                    }
+                    let kind = if id.kind() == "class_var" {
+                        DeclarationKind::Variable
+                    } else {
+                        DeclarationKind::Field
+                    };
+                    self.declare(doc, node, id, owner, kind);
+                    let write = self.declarations.last_mut().unwrap();
+                    write.generated = true;
+                    write.lazy_field = Some(lazy);
+                    write.saved = None;
+                    write.signature = match &write.ty {
+                        Some(Summary::Named(ty)) => format!("{name} : {ty}"),
+                        _ => name.to_owned(),
+                    };
+                }
+            }
+            let start = pending.len();
+            pending.extend(node.named_children(&mut node.walk()));
+            pending[start..].reverse();
+        }
+    }
+
     // Reverse lookup is only needed for an open receiver. Build this after
     // expansion so generated names and visibility are final. Store offsets,
     // never a second copy of the declarations or their names.
@@ -2268,7 +2544,7 @@ impl Index {
                     } else if node.kind() == "macro_def" {
                         macros::expression(&self.paths, doc, body?)
                     } else if matches!(kind, DeclarationKind::Field | DeclarationKind::Variable) {
-                        field_initializer(&self.paths, doc, node)
+                        field_initializer(&self.paths, doc, node, id)
                     } else if node.kind() == "const_assign" {
                         returns::constant(&self.paths, doc, node, owner)
                     } else {
@@ -2513,6 +2789,7 @@ impl Index {
         }
         // Keep direct constructor and setter writes. Lazy defaults can
         // also occur inside alternatives. Never cross a block boundary.
+        let mut declared = vec![];
         if kind == DeclarationKind::Method
             && class.is_none()
             && let Some(body) = body
@@ -2552,11 +2829,15 @@ impl Index {
                         {
                             self.declare(doc, node, field, owner, DeclarationKind::Field);
                             self.declarations.last_mut().unwrap().generated = true;
+                            declared.push(field.id());
                         }
                     }
                     _ => {}
                 }
             }
+        }
+        if node.kind() == "method_def" && !owner.is_empty() {
+            self.field_writes(doc, node, owner, &declared);
         }
         if let (Some(owner), Some(body)) = (nested, body) {
             let sites = self.sites.len();

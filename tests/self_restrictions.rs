@@ -64,7 +64,12 @@ end
 class Other
   def label; end
 end"#;
-    assert_eq!(ask(code, "definition"), json!([]));
+    // The call in join passes a node. Without it, either class could match.
+    assert_eq!(ask(code, "definition")[0]["range"]["start"]["line"], 1);
+    assert_eq!(
+        ask(&code.replace("visit(other)", ""), "definition"),
+        json!([])
+    );
     let restricted = code.replace("def visit(item)", "def visit(item : self)");
     assert_eq!(
         ask(&restricted, "definition")[0]["range"]["start"]["line"],

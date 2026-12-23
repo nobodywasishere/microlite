@@ -94,6 +94,16 @@ impl Project {
         if let Some(url) = status["program_root"].as_str() {
             status["program_root"] = json!(relative(root, url));
         }
+        // Discovery reports file URLs. Configured paths keep their spelling.
+        if status["discovery"] == true
+            && let Some(entries) = status["entrypoints"].as_array_mut()
+        {
+            for entry in entries {
+                if let Some(url) = entry.as_str() {
+                    *entry = json!(relative(root, url));
+                }
+            }
+        }
         Ok(status)
     }
 }

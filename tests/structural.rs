@@ -618,7 +618,7 @@ end"#;
 }
 
 #[test]
-fn different_implementations_of_the_same_protocol_stay_open_when_callers_change() {
+fn callers_choose_between_implementations_of_the_same_protocol() {
     let lib = r#"class Item
   def title; end
   def advance; end
@@ -670,7 +670,12 @@ end"#;
             format!("f({right}.new)"),
         ] {
             let source = format!("def f(x); {body}; end\n{call}");
-            assert_eq!(query(lib, &source, "definition"), json!([]), "{source}");
+            let found = query(lib, &source, "definition");
+            assert_eq!(
+                found.as_array().unwrap().len(),
+                usize::from(!call.is_empty()),
+                "{source}"
+            );
         }
     }
 }

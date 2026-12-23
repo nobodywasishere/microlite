@@ -202,11 +202,12 @@ impl<'a> Ctx<'a> {
         // A method declaration identifies exactly this overload. Looking
         // it up as a call would make all overloads appear interchangeable.
         let declared = end == node.end_byte()
-            && file
-                .index?
-                .declarations
-                .iter()
-                .any(|d| d.name.rsplit("::").next() == Some(name) && selection(d) == range);
+            && file.index?.declarations.iter().any(|d| {
+                d.name.rsplit("::").next() == Some(name)
+                        && selection(d) == range
+                        // A later write uses the field declared elsewhere.
+                        && !d.lazy_field.is_some_and(|lazy| lazy.is_write())
+            });
         let mut local = false;
         let declaration = std::cell::Cell::new(None);
         let targets = if declared {

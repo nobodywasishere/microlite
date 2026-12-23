@@ -7,6 +7,7 @@ use crate::analysis::TypeSource;
 use crate::{analysis::Location, document::Position, index::Declaration};
 pub use related::{FieldRelations, FieldRole, FieldUse};
 use serde::Serialize;
+use std::borrow::Cow;
 
 #[derive(Serialize)]
 pub struct SymbolInfo {
@@ -100,7 +101,7 @@ impl AnalysisHost {
 
 #[derive(Serialize)]
 pub struct ProgramStatus<'a> {
-    pub entrypoints: &'a [String],
+    pub entrypoints: Cow<'a, [String]>,
     pub discovery: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program_root: Option<String>,
@@ -114,7 +115,15 @@ impl AnalysisHost {
     pub fn program_status(&self, uri: &str, check_membership: bool) -> Option<ProgramStatus<'_>> {
         let project = Project::find(&self.programs.projects, uri)?;
         let mut result = ProgramStatus {
-            entrypoints: &project.program().entries,
+            entrypoints: if project.discovers_library() {
+                Cow::Owned(
+                    self.discovery_for(project)
+                        .map(|discovery| discovery.entrypoints())
+                        .unwrap_or_default(),
+                )
+            } else {
+                Cow::Borrowed(&project.program().entries)
+            },
             discovery: project.discovers_library(),
             program_root: None,
             connected: None,
@@ -249,7 +258,8 @@ impl AnalysisHost {
             .byte_offset(pos)
             .filter(|&b| doc.byte_span(b, b).start == pos)
             .ok_or(InspectionError::InvalidPosition)?;
-        let ctx = self.analysis(uri, doc);
+        let mut ctx = self.analysis(uri, doc);
+        ctx.options.sample_callers = true;
         let node = ctx
             .token(byte)
             .filter(|n| {

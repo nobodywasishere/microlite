@@ -47,6 +47,8 @@ impl Limits {
     pub const HINT_FLOW: usize = 512;
     /// Reads of a single parameter used to derive its bounds.
     pub const HINT_READS: usize = 128;
+    /// Places in a file where a method's name can be a call to it.
+    pub const HINT_CALLS: usize = 64;
     /// Statements in a body used to infer input requirements.
     pub const HINT_STATEMENTS: usize = 128;
     /// Overloads considered when deriving an input restriction.

@@ -343,8 +343,10 @@ preview(Book.new)"#;
             "item : ~Book"
         );
     }
+    // Another class with the same method leaves only the caller as evidence.
     let competing = format!("{source}\nclass Article; def title; end; end");
-    assert!(definitions(&competing).is_empty());
+    assert_eq!(definitions(&competing), [1]);
+    assert!(definitions(&competing.replace("preview(Book.new)", "")).is_empty());
     assert_eq!(
         ask(
             &source

@@ -163,7 +163,19 @@ end"#;
         ("it¦em = nil", "items.each { |item| item.bytes }", "_"),
         ("it¦em = false", "Row.new(ready: item, title: nil)", "Bool"),
     ] {
-        for calls in ["", "show()", "show(false)", "show(Asset.new)"] {
+        for (calls, passed) in [
+            ("", None),
+            ("show()", None),
+            ("show(false)", Some("Bool")),
+            ("show(Asset.new)", Some("Asset")),
+        ] {
+            // Operations in the body outrank the callers. Callers complete
+            // an input the body says nothing about, or extend its default.
+            let expected = match (expected, passed) {
+                ("_", Some(ty)) => format!("~{ty}?"),
+                ("Bool", Some("Asset")) => "~(Asset | Bool)".to_owned(),
+                _ => expected.to_owned(),
+            };
             let source = format!("{defs}\ndef show({params})\n {body}\nend\n{calls}");
             assert_eq!(
                 query(&source, "hover")["contents"]["value"],

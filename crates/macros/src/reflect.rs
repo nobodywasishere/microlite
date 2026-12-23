@@ -650,6 +650,8 @@ impl Context<'_> {
                     if fields {
                         if (d.kind == DeclarationKind::Variable) != (name == "class_vars")
                             || !d.name.starts_with('@')
+                            // A write can describe only part of the type.
+                            || d.lazy_field.is_some_and(|lazy| lazy.is_write())
                             || !seen.insert(&d.name)
                         {
                             continue;

@@ -33,6 +33,7 @@ mod semantic;
 mod structural;
 pub(crate) mod super_calls;
 pub(crate) mod templates;
+mod variables;
 use crate::{
     document::{Document, Position, Span},
     index::{
@@ -98,6 +99,10 @@ impl TypeEvidence {
 #[derive(Clone, Copy)]
 pub struct Options {
     pub compact_unknowns: bool,
+    /// Read calls in the same file to type a parameter. Off by default:
+    /// a reference search parses only part of a closed file, and nested
+    /// documents cannot see edits to the file they came from.
+    pub sample_callers: bool,
     renaming: bool,
 }
 
@@ -105,6 +110,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             compact_unknowns: true,
+            sample_callers: false,
             renaming: false,
         }
     }
@@ -119,6 +125,8 @@ pub(crate) struct Queries<'a> {
     aliases: std::cell::RefCell<BTreeMap<String, Option<generics::Alias>>>,
     branch_bindings: std::cell::RefCell<std::collections::HashMap<usize, Vec<Node<'a>>>>,
     hint_calls: std::cell::OnceCell<BTreeMap<&'a str, Vec<Node<'a>>>>,
+    variables:
+        std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<variables::Variables<'a>>>>,
     typed_fields: std::cell::OnceCell<std::collections::BTreeSet<(&'a str, &'a str)>>,
     inference: inference::Inference<'a>,
     structural: structural::Evidence<'a>,
@@ -1242,6 +1250,21 @@ impl<'a> Ctx<'a> {
         let Some((target, name, external)) = self.dispatch(node, depth) else {
             return self.structural_result(node);
         };
+        // Callers outside this file still pass a tuple to a splat.
+        let target = match node
+            .child_by_field_name("receiver")
+            .filter(|_| target.name.has_unknown_arm())
+            .and_then(|recv| self.splat_container(recv))
+        {
+            Some(container) => {
+                let mut arms = unions::Results::new(&self.paths);
+                for arm in unions::members(&target.name) {
+                    arms.add(if arm == UNKNOWN { container } else { arm }, false)?;
+                }
+                arms.finish()?
+            }
+            None => target,
+        };
         let arity = if matches!(name.as_str(), "call" | "not_nil!") {
             crate::parameters::Call::expanded(self.doc, node).map(|call| call.args.len())
         } else {
@@ -1254,6 +1277,15 @@ impl<'a> Ctx<'a> {
             node.child_by_field_name("block").is_some(),
             |arm| self.call_on(node, arm, &name, external, depth),
         );
+        // An abstract method without a return type says nothing about its
+        // result, but the implementations an open receiver allows may agree.
+        let result = if target.name.has_unknown_arm()
+            && result.as_ref().is_none_or(|ty| ty.name.is_unknown())
+        {
+            self.structural_result(node).or(result)
+        } else {
+            result
+        };
         if let Some((left, _)) = self.comparison_chain(node, &name) {
             let left = self.receiver(left, depth + 1)?;
             let right = result?;
