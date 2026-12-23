@@ -860,15 +860,49 @@ end"#,
     assert_eq!(incoming["edges"][0]["caller"], "labels", "{incoming}");
     let outgoing = c.tool("call_hierarchy", json!({"symbol":"labels"}));
     assert!(
-        outgoing["edges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|edge| {
-                edge["callee"] == "Item#label"
-                    && edge["site"] == incoming["edges"][0]["site"]
-                    && edge["site"]["line"] == 14
-            }),
+        outgoing["edges"].as_array().unwrap().iter().any(|edge| {
+            edge["callee"] == "Item#label"
+                && edge["site"] == incoming["edges"][0]["site"]
+                && edge["site"]["line"] == 14
+        }),
         "{outgoing}"
     );
+}
+
+#[test]
+fn outgoing_calls_include_default_arguments() {
+    let mut c = Client::start(true);
+    c.initialize("2025-11-25");
+    c.write(
+        "main.cr",
+        r#"def dflt : Int32
+  1
+end
+
+def helper : Int32
+  1
+end
+
+def defaults(x = dflt, y : Int32 = 1 + dflt)
+  helper
+end"#,
+    );
+    let outgoing = c.tool("call_hierarchy", json!({"symbol":"defaults"}));
+    let edges = outgoing["edges"].as_array().unwrap();
+    let sites = |edges: &[Value], key: &str, name: &str| -> Vec<Value> {
+        edges
+            .iter()
+            .filter(|edge| edge[key] == name)
+            .map(|edge| edge["site"].clone())
+            .collect()
+    };
+    for (name, count) in [("dflt", 2), ("helper", 1)] {
+        let incoming = c.tool(
+            "call_hierarchy",
+            json!({"symbol":name,"direction":"incoming"}),
+        );
+        let callers = sites(incoming["edges"].as_array().unwrap(), "caller", "defaults");
+        assert_eq!(callers.len(), count, "{incoming}");
+        assert_eq!(sites(edges, "callee", name), callers, "{outgoing}");
+    }
 }

@@ -63,14 +63,25 @@ pub fn outgoing(ctx: &Ctx<'_>, position: Position, limit: usize) -> Option<Vec<C
         .filter(|n| n.kind() == "method_def" && n.child_by_field_name("name") == Some(id))?;
     // A method's rescue, else and ensure clauses are siblings of its body.
     // Only visit their bodies: rescue variables and types are not calls.
+    // Likewise a parameter only calls methods in its default value.
     let mut stack: Vec<_> = def
-        .named_children(&mut def.walk())
-        .filter_map(|child| match child.kind() {
-            "expressions" => Some(child),
-            "rescue" | "else" | "ensure" => child.child_by_field_name("body"),
-            _ => None,
+        .child_by_field_name("params")
+        .into_iter()
+        .flat_map(|params| {
+            params
+                .named_children(&mut params.walk())
+                .collect::<Vec<_>>()
         })
+        .filter_map(microlite_index::default_value)
         .collect();
+    stack.extend(
+        def.named_children(&mut def.walk())
+            .filter_map(|child| match child.kind() {
+                "expressions" => Some(child),
+                "rescue" | "else" | "ensure" => child.child_by_field_name("body"),
+                _ => None,
+            }),
+    );
     let mut edges = vec![];
     while let Some(node) = stack.pop() {
         if matches!(
