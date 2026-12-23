@@ -91,9 +91,13 @@ impl Ctx<'_> {
 
     /// The complete type of the field that this expression names.
     pub(super) fn storage_type(&self, id: Node) -> Option<Receiver> {
-        let owner = self.implicit(id);
+        let mut owner = self.implicit(id);
         if owner.class && id.kind() == "instance_var" {
-            return None;
+            // A default in the class body belongs to each instance.
+            if super::ancestors(id).any(|n| n.kind() == "method_def") {
+                return None;
+            }
+            owner = self.paths.instance(&owner.name);
         }
         self.field_type(&owner, self.doc.source(id))
             .filter(|ty| !ty.name.has_unknown_arm())

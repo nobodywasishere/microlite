@@ -159,7 +159,7 @@
 5 num num : Int32
 1 number number : Int32
 2 options options : NamedTuple
-1 output output : String
+1 output output : Exception | String
 1 output output : Exception
 1 output output : Exception | String
 2 parts parts : Tuple(*Int32)

@@ -48,6 +48,104 @@ fn check(marked: &str) {
     assert_eq!(hints, expected, "{marked}");
 }
 
+// The first assignment introduces a variable or field, so its label covers
+// the values assigned later. Reads keep the type that reaches them.
+#[test]
+fn an_assignment_shows_the_types_assigned_later() {
+    check(
+        r#"def make«Int32»
+  1
+end
+name«Int32 | String» = make
+copy«Int32» = name
+if ready
+  name = "meow"
+end
+after«Int32 | String» = name
+other«Int32 | _» = 1
+other = unknown
+"#
+        .replace("Int32 | _", "~Int32")
+        .as_str(),
+    );
+    check(
+        r#"class First; end
+class Second; end
+class Example
+  @bar«Int32 | String» = 1
+  @baz«First | Second» = First.new
+  def initialize
+    @bar«Int32 | String» = "2" if ready
+  end
+  def baz=(other : First | Second)«First | Second»
+    @baz«First | Second» = other
+  end
+end
+"#,
+    );
+    // Blocks share outer variables and keep their own.
+    check(
+        r#"def run(list : Array(Int32)) : Nil
+  last«Int32?» = nil
+  list.each { last = 1 }
+  after«Int32?» = last
+  list.each { inner«Char» = 'c' }
+  inner«String» = "x"
+end
+"#,
+    );
+}
+
+// Expectations match typeof in Crystal 1.22.3.
+#[test]
+fn a_captured_variable_can_hold_any_value_written_after_the_capture() {
+    check(
+        r#"def write : Nil
+  a«Int32 | String» = 1
+  before«Int32» = a
+  f«Proc(Nil)» = ->{ a = "s"; nil }
+  after«Int32 | String» = a
+end
+def write_after : Nil
+  a«Int32 | String» = 1
+  f«Proc(Int32 | String)» = ->{ a }
+  a = "s"
+  after«Int32 | String» = a
+end
+def write_before : Nil
+  a«Int32 | String» = 1
+  a = "s"
+  f«Proc(String)» = ->{ a }
+  after«String» = a
+end
+def count : Nil
+  a«Int32» = 1
+  f«Proc(Nil)» = ->{ a += 1; nil }
+  after«Int32» = a
+end
+"#,
+    );
+}
+
+#[test]
+fn a_loop_can_carry_a_later_write_back_to_a_read() {
+    check(
+        r#"def run(list : Array(Int32), x : Int32) : Nil
+  s«Char | Int32 | String» = 1
+  while ready
+    inside«Int32 | String» = s
+    s = "x"
+  end
+  after«Int32 | String» = s
+  s = 'c'
+  reset«Char» = s
+  list.each { x = "s" }
+  y«Int32 | String» = x
+end
+"#,
+    );
+}
+
 #[test]
 fn hints_declare_bindings_once_and_preserve_explicit_annotations() {
     check(
@@ -92,7 +190,7 @@ fn class_constants_fields_properties_and_rescues() {
     @name = note
   end
   def read : Nil
-    @data«String» = "abc"
+    @data«String?» = "abc"
   rescue ex«Exception»
     puts ex
   rescue other : IOError
@@ -385,7 +483,7 @@ fn compound_assignment_reads_the_previous_value_and_updates_later_reads() {
   flag &&= 1
   result«Bool | Int32» = flag
 end
-x«Int32» = 1
+x«Float64 | Int32» = 1
 x /= 2
 half«Float64» = x
 wrapped«Int32» = 1

@@ -631,6 +631,12 @@ impl<'a> Ctx<'a> {
                     }
                     return self.field_type(&owner, self.doc.source(expr));
                 };
+                if expr != id
+                    && expr.kind() == "identifier"
+                    && let Some(ty) = self.captured_type(expr, depth)
+                {
+                    return Some(ty);
+                }
                 // A write does not narrow a field: another method can change it
                 // before the read. The storage type covers this write too.
                 if expr != id
@@ -639,6 +645,12 @@ impl<'a> Ctx<'a> {
                 {
                     return Some(ty);
                 }
+                let repeated = if expr != id && expr.kind() == "identifier" {
+                    self.repeated_writes(expr, id)
+                } else {
+                    vec![]
+                };
+                let narrow = |recv| narrow(self.with_writes(recv, &repeated));
                 if let Some(root) = conditions::joined_at(id, expr) {
                     return narrow(self.joined_type(root, id, depth));
                 }
