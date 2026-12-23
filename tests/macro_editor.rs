@@ -505,3 +505,59 @@ result = build
         );
     }
 }
+
+#[test]
+fn macro_assignments_hint_each_target_and_conditions() {
+    let mut s = server();
+    let source = "{% begin %}
+{% a, c = 1, \"s\" %}
+{% end %}
+{% if flag = true %}
+{% end %}
+{% unless other = \"s\" %}
+{% end %}
+";
+    send(
+        &mut s,
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":MAIN,"text":source,"version":1}}),
+    );
+    let hints = send(
+        &mut s,
+        "textDocument/inlayHint",
+        json!({"textDocument":{"uri":MAIN},"range":{"start":{"line":0,"character":0},"end":{"line":7,"character":0}}}),
+    );
+    let types: Vec<_> = hints
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|h| h["kind"] == 1)
+        .collect();
+    assert_eq!(types.len(), 4, "{hints}");
+    for (line, start, end, name, ty) in [
+        (1, 3, 4, "a", "NumberLiteral"),
+        (1, 6, 7, "c", "StringLiteral"),
+        (3, 6, 10, "flag", "BoolLiteral"),
+        (5, 10, 15, "other", "StringLiteral"),
+    ] {
+        let hover = send(
+            &mut s,
+            "textDocument/hover",
+            json!({"textDocument":{"uri":MAIN},"position":{"line":line,"character":start}}),
+        );
+        assert!(
+            hover["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{name} : {ty}")),
+            "{hover}"
+        );
+        assert!(
+            types
+                .iter()
+                .any(|h| h["position"] == json!({"line":line,"character":end})
+                    && h["label"] == format!(": {ty}")),
+            "{hints}"
+        );
+    }
+}

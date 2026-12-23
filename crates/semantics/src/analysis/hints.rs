@@ -79,7 +79,13 @@ impl<'a> Ctx<'a> {
         // never fall through to the runtime hint path for these bindings.
         if (node.kind() == "assign" || parameter(node.kind()))
             && self.doc.macro_context(node)
-            && ancestors(node).any(|n| n.kind() == "macro_statement")
+            && ancestors(node).any(|n| match n.kind() {
+                "macro_statement" => true,
+                "macro_if" | "macro_elsif" | "macro_unless" | "macro_for" => n
+                    .child_by_field_name("cond")
+                    .is_some_and(|cond| cond.byte_range().contains(&node.start_byte())),
+                _ => false,
+            })
         {
             let mut add = |id: Node<'a>| {
                 if id.kind() == "identifier"
