@@ -293,7 +293,7 @@ end"#;
             "class Data\n def test; c = @count; ¦c; end\nend",
             "hover"
         )["contents"]["value"],
-        "c : _"
+        "c : Bool"
     );
 }
 
@@ -419,7 +419,7 @@ fn unrelated_type_level_blocks_and_class_accessors_stay_in_class_scope() {
 }
 
 #[test]
-fn a_write_with_unknown_result_keeps_the_declared_storage_type_only_for_instance_fields() {
+fn a_write_with_unknown_result_keeps_the_storage_type_of_instance_fields() {
     let lib = r#"class Buffer(T)
   def grow; end
 end
@@ -445,11 +445,10 @@ end"#;
         let usage = usage.replace("@store.gr¦ow", "copy = @store\n  co¦py");
         hover(lib, &usage, "copy : Buffer(T)");
     }
-    for (method, field) in [
-        ("update", "@other"),
-        ("self.update", "@store"),
-        ("update", "store"),
-    ] {
+    // The constructor already fixes the type of @other.
+    let usage = "class Bucket(T)\n def update\n  @other = resize\n  @other.gr¦ow\n end\nend";
+    definition(lib, usage, 1, 6);
+    for (method, field) in [("self.update", "@store"), ("update", "store")] {
         let usage = format!(
             "class Bucket(T)\n def {method}\n  {field} = resize\n  {field}.gr¦ow\n end\nend"
         );
@@ -507,20 +506,73 @@ class Product; end"#;
 }
 
 #[test]
-fn constructor_assignment_does_not_descend_into_conditional_or_nested_writes() {
-    for source in [
-        "flag ||= @item = 3",
-        "run { @item = 3 }",
-        "if condition; @item = 3; end",
-        "@item, @other = 3, 4",
+fn nested_constructor_writes_supply_the_field_type() {
+    for (source, ty) in [
+        ("flag ||= @item = 3", "Int32"),
+        ("run { @item = 3 }", "Int32?"),
+        (
+            "if condition; @item = 3; else; @item = 'c'; end",
+            "Char | Int32",
+        ),
+        ("@item, @other = 3, 4", "Int32"),
     ] {
         let lib = format!("class Order\n def initialize\n  {source}\n end\nend");
         hover(
             &lib,
             "class Order\n def check; ¦@item; end\nend",
-            "@item : _",
+            &format!("@item : {ty}"),
         );
     }
+}
+
+// Crystal joins every write it can type without a caller, in any method.
+#[test]
+fn later_writes_extend_the_type_of_a_field() {
+    let lib = r#"class Item; end
+class Other; end
+class Order
+  @count = 1
+  @item = Item.new
+  @untyped = 1
+  @state = nil
+  @@total = 1
+  def initialize
+    @count = "2" if ready?
+    @code = 0
+  end
+  def item=(other : Item | Other)
+    @item = other
+  end
+  def change(value)
+    [1].each { @code = 'c' }
+    @untyped = value
+    @late = 1
+    @state = value
+    text = "x"
+    @text = text
+  end
+  def self.reset
+    @@total = "none"
+  end
+end"#;
+    for (field, ty) in [
+        ("@count", "Int32 | String"),
+        ("@item", "Item | Other"),
+        ("@code", "Char | Int32"),
+        ("@untyped", "Int32"),
+        ("@late", "Int32?"),
+        ("@text", "String?"),
+        ("@state", "~Nil"),
+        ("@@total", "Int32 | String"),
+    ] {
+        hover(
+            lib,
+            &format!("class Order\n def check; ¦{field}; end\nend"),
+            &format!("{field} : {ty}"),
+        );
+    }
+    let child = "class Child < Order\n def go; @count = 'c'; end\n def check; ¦@count; end\nend";
+    hover(lib, child, "@count : Char | Int32 | String");
 }
 
 #[test]

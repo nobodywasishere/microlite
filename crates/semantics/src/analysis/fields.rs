@@ -46,6 +46,10 @@ impl<'a> Ctx<'a> {
     }
 }
 
+fn write(field: &Declaration) -> bool {
+    field.lazy_field.is_some_and(LazyField::is_write)
+}
+
 impl Ctx<'_> {
     fn field_sources(&self, target: &Receiver, name: &str) -> Vec<(&str, &Declaration)> {
         let mut fields = vec![];
@@ -71,6 +75,11 @@ impl Ctx<'_> {
         let mut fields = self.field_sources(target, name);
         if fields.iter().any(|(_, d)| d.lazy_field.is_none()) {
             fields.retain(|(_, d)| d.lazy_field.is_none());
+        } else if fields.iter().any(|(_, d)| !write(d)) {
+            fields.retain(|(_, d)| !write(d));
+        } else {
+            // Without a declaration, the first write introduces the field.
+            fields.truncate(1);
         }
         fields
     }
@@ -80,13 +89,26 @@ impl Ctx<'_> {
         self.field_result(target, name, &mut budget)
     }
 
+    /// The complete type of the field that this expression names.
+    pub(super) fn storage_type(&self, id: Node) -> Option<Receiver> {
+        let owner = self.implicit(id);
+        if owner.class && id.kind() == "instance_var" {
+            return None;
+        }
+        self.field_type(&owner, self.doc.source(id))
+            .filter(|ty| !ty.name.has_unknown_arm())
+    }
+
     pub(super) fn field_result(
         &self,
         target: &Receiver,
         name: &str,
         budget: &mut u8,
     ) -> Option<Receiver> {
-        let fields = self.field_sources(target, name);
+        let (writes, fields): (Vec<_>, Vec<_>) = self
+            .field_sources(target, name)
+            .into_iter()
+            .partition(|(_, d)| write(d));
         let mut resolve = |field: &Declaration| {
             match &field.ty {
                 // Inside the generic class itself, T is still a type name.
@@ -103,14 +125,17 @@ impl Ctx<'_> {
                 None => None,
             }
         };
+        let fields_empty = fields.is_empty();
         let mut result = Results::new(&self.paths);
         let has_lazy = fields.iter().any(|(_, d)| d.lazy_field.is_some());
+        let mut only_nil = true;
         let mut nilable = false;
         let mut boolean = false;
         for (_, field) in fields.iter().filter(|(_, d)| d.lazy_field.is_none()) {
             let ty = resolve(field);
             let ty = ty.as_deref().unwrap_or(UNKNOWN);
             result.add(ty, false)?;
+            only_nil &= ty == "Nil";
             if has_lazy && !nilable {
                 for arm in super::unions::members(ty) {
                     nilable |= matches!(arm, "Nil" | UNKNOWN);
@@ -132,6 +157,40 @@ impl Ctx<'_> {
                     result.add(resolve(field).as_deref().unwrap_or(UNKNOWN), false)?;
                 }
             }
+        }
+        if writes.is_empty() {
+            return result.finish();
+        }
+        // Crystal fixes the storage type from the writes it can type on its
+        // own and checks the others against it. An unresolved write adds
+        // nothing unless every known value is nil.
+        if fields_empty
+            && writes
+                .iter()
+                .all(|(_, d)| d.lazy_field == Some(LazyField::Later))
+        {
+            // No constructor sets the field, so it starts out as nil.
+            result.add("Nil", false)?;
+        }
+        let mut unresolved = false;
+        let mut known = !fields_empty;
+        for (_, field) in &writes {
+            let ty = resolve(field);
+            for arm in super::unions::members(ty.as_deref().unwrap_or(UNKNOWN)) {
+                if arm == UNKNOWN {
+                    unresolved = true;
+                } else {
+                    known = true;
+                    only_nil &= arm == "Nil";
+                    result.add(arm, false)?;
+                }
+            }
+        }
+        if !known {
+            return None;
+        }
+        if only_nil && unresolved {
+            result.add(UNKNOWN, false)?;
         }
         result.finish()
     }

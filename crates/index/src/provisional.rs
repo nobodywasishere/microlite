@@ -124,7 +124,7 @@ impl Index {
                     return None;
                 }
                 let Some(ty) = ty.as_ref().or(lazy) else {
-                    return field_initializer(&self.paths, doc, arg);
+                    return field_initializer(&self.paths, doc, arg, id);
                 };
                 let stored = if name.ends_with('!') || call.child_by_field_name("block").is_some() {
                     crate::types::unions::optional(ty).map(|s| self.paths.typed(&s))
