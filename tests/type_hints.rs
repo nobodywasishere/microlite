@@ -146,6 +146,77 @@ end
     );
 }
 
+// Crystal repeats the block or proc, so one pass over a write that starts
+// from the variable only proves the type when it adds nothing new.
+#[test]
+fn a_write_that_uses_its_own_variable_keeps_the_type_partial() {
+    check(
+        r#"class Object
+  def to_s : String
+  end
+end
+class String
+  def size : Int32
+  end
+  def strip : String
+  end
+end
+def block(list : Array(Int32)) : Nil
+  s«Int32 | String» = "a"
+  list.each { s = s.to_s.size }
+  after«~(Int32 | String)» = s
+  same«String» = "a"
+  list.each { same = same.strip }
+  same_after«String» = same
+  n«Int32» = 0
+  list.each { n += 1 }
+  n_after«Int32» = n
+  unknown«~Int32» = 0
+  list.each { unknown = unknown.missing }
+  unknown_after«~Int32» = unknown
+end
+def capture : Nil
+  n«Float64 | Int32» = 1
+  f«Proc(Nil)» = ->{ n /= 2; nil }
+  after«~(Float64 | Int32)» = n
+end
+"#,
+    );
+}
+
+#[test]
+fn callers_follow_an_edited_write_to_a_repeated_variable() {
+    let uri = "file:///app/main.cr";
+    let open = |text: &str| {
+        let mut server = Server::default();
+        server.request(json!({"method":"textDocument/didOpen","params":{
+            "textDocument":{"uri":uri,"version":1,"text":text}
+        }}));
+        server
+    };
+    let hints = |server: &mut Server| {
+        server
+            .request(json!({"method":"textDocument/inlayHint", "id":1, "params":{
+                "textDocument":{"uri":uri},
+                "range":{"start":{"line":0,"character":0},"end":{"line":8,"character":0}}
+            }}))
+            .unwrap()["result"]
+            .clone()
+    };
+    for write in ["[1].each { x = 2 }", "f = ->{ x = 2; nil }"] {
+        let number = format!("def q\n  x = 1\n  y = x\n  {write}\n  z = x\n  z\nend\nw = q\n");
+        let string = number.replace("x = 2", "x = \"s\"");
+        for (before, after) in [(&number, &string), (&string, &number)] {
+            let mut edited = open(before);
+            hints(&mut edited);
+            edited.request(json!({"method":"textDocument/didChange","params":{
+                "textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":after}]
+            }}));
+            assert_eq!(hints(&mut edited), hints(&mut open(after)), "{after}");
+        }
+    }
+}
+
 #[test]
 fn hints_declare_bindings_once_and_preserve_explicit_annotations() {
     check(
