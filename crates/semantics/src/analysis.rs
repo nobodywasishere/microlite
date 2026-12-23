@@ -1250,6 +1250,21 @@ impl<'a> Ctx<'a> {
         let Some((target, name, external)) = self.dispatch(node, depth) else {
             return self.structural_result(node);
         };
+        // Callers outside this file still pass a tuple to a splat.
+        let target = match node
+            .child_by_field_name("receiver")
+            .filter(|_| target.name.has_unknown_arm())
+            .and_then(|recv| self.splat_container(recv))
+        {
+            Some(container) => {
+                let mut arms = unions::Results::new(&self.paths);
+                for arm in unions::members(&target.name) {
+                    arms.add(if arm == UNKNOWN { container } else { arm }, false)?;
+                }
+                arms.finish()?
+            }
+            None => target,
+        };
         let arity = if matches!(name.as_str(), "call" | "not_nil!") {
             crate::parameters::Call::expanded(self.doc, node).map(|call| call.args.len())
         } else {

@@ -246,6 +246,20 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    // The value of a call's block, written out or in the short &.name form.
+    pub(super) fn passed_block_result(&self, node: Node<'a>, depth: u8) -> Option<Receiver> {
+        if let Some(block) = node.child_by_field_name("block") {
+            return self.block_result(block);
+        }
+        let args = node.child_by_field_name("arguments")?;
+        let expr = args
+            .named_children(&mut args.walk())
+            .find(|n| n.kind() == "block_argument")?
+            .named_child(0)?;
+        let source = self.paths.member(&self.block_input(node, 1, 0, depth)?);
+        self.project_member(source, expr, depth)
+    }
+
     // Both the result and the caller's block inputs are determined by the
     // underlying overload. Validate both call shapes before reusing the
     // original argument nodes: ordinary editor lookup tolerates incomplete calls.
@@ -427,18 +441,7 @@ impl<'a> Ctx<'a> {
                 if let Some(value) = call?.block_result {
                     return Some(value.clone());
                 }
-                let node = call?.node?;
-                if let Some(block) = node.child_by_field_name("block") {
-                    return self.block_result(block);
-                }
-                let args = node.child_by_field_name("arguments")?;
-                let expr = args
-                    .named_children(&mut args.walk())
-                    .find(|n| n.kind() == "block_argument")?
-                    .named_child(0)?;
-                let depth = Limits::depth_from_budget(*budget);
-                let source = self.paths.member(&self.block_input(node, 1, 0, depth)?);
-                self.project_member(source, expr, depth)
+                self.passed_block_result(call?.node?, Limits::depth_from_budget(*budget))
             }
             Summary::Pack(slot) => self.variadic_tuple(
                 call?.node?,

@@ -1,7 +1,7 @@
 use super::{Ctx, Receiver, unions};
-use crate::types::{collection_literal, generics, named_collection};
+use crate::types::{collection_literal, generics, named_collection, numbers};
 use crate::{index::Declaration, parameters::argument_for};
-use microlite_index::DeclarationKind;
+use microlite_index::{DeclarationKind, ParameterKind};
 use microlite_types::Limits;
 use tree_sitter::Node;
 
@@ -116,6 +116,33 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    // Without an initial value, the SDK starts from the identity of the
+    // element or block type and rejects unions. Adding or multiplying
+    // two equal numeric types keeps the type.
+    fn folded_result(
+        &self,
+        node: Node<'a>,
+        target: &Receiver,
+        method: &Declaration,
+        depth: u8,
+    ) -> Option<Receiver> {
+        if method
+            .parameters
+            .iter()
+            .any(|p| p.kind != ParameterKind::Block)
+        {
+            return None;
+        }
+        let value = if method.yields {
+            self.passed_block_result(node, depth)?
+        } else {
+            self.paths
+                .instance(&self.element_argument(target, method.owner())?)
+        };
+        (!value.class && numbers::parent(&value.name).is_some_and(|kind| kind != "Number"))
+            .then_some(value)
+    }
+
     pub(super) fn collection_result(
         &self,
         node: Node<'a>,
@@ -125,6 +152,9 @@ impl<'a> Ctx<'a> {
     ) -> Option<Receiver> {
         if node.has_error() || Limits::expression(depth) {
             return None;
+        }
+        if method.owner() == "Enumerable" && matches!(method.name.as_str(), "sum" | "product") {
+            return self.folded_result(node, target, method, depth);
         }
         let element = self.index_element(target, method)?;
         argument_for(self.doc, node, method, 0)??;

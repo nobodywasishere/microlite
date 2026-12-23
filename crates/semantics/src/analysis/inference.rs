@@ -751,7 +751,12 @@ impl<'a> Ctx<'a> {
                 let named = expr.kind() == "double_splat_param";
                 let container = if named { "NamedTuple" } else { "Tuple" };
                 let Some(ty) = declared_spelling(self.doc, expr).filter(|&t| t != UNKNOWN) else {
-                    return value(container);
+                    let passed = self.argument_types(expr);
+                    return if passed.is_empty() {
+                        value(container)
+                    } else {
+                        self.with_arguments(expr, None, passed)
+                    };
                 };
                 if let Some(pack) = ty.strip_prefix(if named { "**" } else { "*" }) {
                     let ty = self.resolve_type(expr, pack);
