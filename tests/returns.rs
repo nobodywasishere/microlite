@@ -1119,6 +1119,79 @@ end";
 }
 
 #[test]
+fn indexed_generic_constructors_bind_the_outer_calls_arguments() {
+    let lib = r#"struct Boxed(T)
+  def initialize(@value : T); end
+end
+struct PairBox(K, V)
+  def initialize(@key : K, @value : V); end
+end
+def box(value : T) forall T
+  Boxed.new(value)
+end
+def pair(a : A, b : B) forall A, B
+  PairBox.new(value: b, key: a)
+end
+def fixed(value : Int32)
+  Boxed(Int32).new(value)
+end"#;
+    for (call, expected) in [
+        ("box(1)", "Boxed(Int32)"),
+        (r#"box("word")"#, "Boxed(String)"),
+        (r#"pair(:key, "word")"#, "PairBox(Symbol, String)"),
+        ("fixed(1)", "Boxed(Int32)"),
+    ] {
+        assert_eq!(
+            query(lib, &format!("result = {call}\nres¦ult"), "hover")["contents"]["value"],
+            format!("result : {expected}"),
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn indexed_generic_constructors_keep_uncertain_initializers_bare() {
+    let lib = r#"class Boxed(T)
+  def initialize(@value : T); end
+end
+class Tw(T)
+  def initialize(@a : T, b : Int32); end
+  def initialize(s : String, @a : T); end
+end
+class Tagged(T)
+  def initialize(@a : T, b : Int32); end
+  def initialize(@a : T, b : String); end
+end
+def make(v)
+  Tw.new("a", v)
+end
+def tagged(v)
+  Tagged.new(v, "s")
+end
+def guard(v)
+  if v.is_a?(String)
+    Boxed.new(v)
+  else
+    Boxed.new(1.5)
+  end
+end"#;
+    for (call, expected) in [
+        // Both initializers accept a string and an integer.
+        ("make(1)", "Tw"),
+        ("make('c')", "Tw(Char)"),
+        ("tagged(1)", "Tagged(Int32)"),
+        // The other branch never runs for this argument.
+        ("guard(1)", "Boxed(Float64)"),
+    ] {
+        assert_eq!(
+            query(lib, &format!("result = {call}\nres¦ult"), "hover")["contents"]["value"],
+            format!("result : {expected}"),
+            "{call}"
+        );
+    }
+}
+
+#[test]
 fn hash_literals_specialize_both_keys_and_values_in_closed_methods() {
     let lib = r#"class Builder
   def index(key : K, value : V) forall K, V
