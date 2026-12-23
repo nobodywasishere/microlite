@@ -267,6 +267,17 @@ pub struct Parameter {
 pub enum LazyField {
     OrAssign,
     Getter,
+    /// A write nested inside a constructor, such as in a branch.
+    Nested,
+    /// A write in a block or another method. The object can exist without it.
+    Later,
+}
+
+impl LazyField {
+    /// These writes add to a field's type without declaring the field.
+    pub fn is_write(self) -> bool {
+        matches!(self, Self::Nested | Self::Later)
+    }
 }
 
 // Most declarations need no source after indexing. Share a single
@@ -1943,23 +1954,26 @@ fn single_block_value(call: Node) -> Option<Node> {
 
 // Only retain evidence that survives closing the document. A parameter's
 // restriction describes the incoming value, not an arbitrary later write.
-fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<Summary> {
+fn field_initializer(paths: &Interner, doc: &Document, node: Node, id: Node) -> Option<Summary> {
     let mut rhs = match node.kind() {
         "param" => node
             .children_by_field_name("default", &mut node.walk())
             .find(Node::is_named)?,
         "assign" | "op_assign" => {
-            for key in ["lhs", "rhs"] {
-                if node
-                    .children_by_field_name(key, &mut node.walk())
+            let single = ["lhs", "rhs"].iter().all(|key| {
+                node.children_by_field_name(key, &mut node.walk())
                     .filter(Node::is_named)
                     .count()
-                    != 1
-                {
-                    return None;
+                    == 1
+            });
+            if single {
+                node.child_by_field_name("rhs")?
+            } else {
+                match flow::assigned(node, id)? {
+                    flow::Assigned::Direct(value) => value,
+                    flow::Assigned::Unpack(..) => return None,
                 }
             }
-            node.child_by_field_name("rhs")?
         }
         _ => return None,
     };
@@ -1968,21 +1982,28 @@ fn field_initializer(paths: &Interner, doc: &Document, node: Node) -> Option<Sum
         rhs = rhs.child_by_field_name("rhs")?;
     }
     if rhs.kind() == "identifier" && node.kind() == "assign" {
-        let body = node.parent()?;
-        let params = body.parent()?.child_by_field_name("params")?;
+        let method = syntax::ancestors(rhs).find(|n| n.kind() == "method_def")?;
+        let body = method.child_by_field_name("body")?;
         let name = doc.source(rhs);
-        let param = params.named_children(&mut params.walk()).find(|p| {
-            p.kind() == "param"
-                && p.child_by_field_name("name")
-                    .is_some_and(|id| doc.source(id) == name)
-        })?;
-        if matches!(
-            conditions::reaching_writes(doc, body, name)?.as_slice(),
-            [None]
-        ) {
-            return declared_type(paths, doc, param).map(Summary::Named);
-        }
-        return None;
+        let mut budget = Limits::INDEX_WRITE_STEPS;
+        return match conditions::writes_before(doc, body, rhs, &mut budget)?.as_slice() {
+            [None] => {
+                let params = method.child_by_field_name("params")?;
+                let param = params.named_children(&mut params.walk()).find(|p| {
+                    p.kind() == "param"
+                        && p.child_by_field_name("name")
+                            .is_some_and(|id| doc.source(id) == name)
+                })?;
+                declared_type(paths, doc, param).map(Summary::Named)
+            }
+            [Some(id)] => match flow::assigned(flow::binding_parent(*id)?, *id)? {
+                flow::Assigned::Direct(value) => {
+                    initializer_type(paths, doc, value).map(Summary::Named)
+                }
+                flow::Assigned::Unpack(..) => None,
+            },
+            _ => None,
+        };
     }
     if matches!(rhs.kind(), "if" | "unless" | "case" | "conditional") {
         let flow = flow::Flow::expression(doc, rhs)?;
@@ -2176,6 +2197,86 @@ impl Index {
         self.declare(doc, node, id, owner, kind);
     }
 
+    // Crystal joins the values assigned to a field in every method. Record
+    // the remaining writes, including those in branches and blocks. A field
+    // with a written type needs no other evidence.
+    fn field_writes(&mut self, doc: &Document, method: Node, owner: &str, declared: &[usize]) {
+        if !doc.source(method).contains('@') {
+            return;
+        }
+        let instance = method.child_by_field_name("class").is_none();
+        let constructor = instance
+            && method
+                .child_by_field_name("name")
+                .is_some_and(|id| doc.source(id) == "initialize");
+        let mut pending = vec![method];
+        while let Some(node) = pending.pop() {
+            if node.is_error()
+                || matches!(node.kind(), "param_list")
+                || node.kind().starts_with("macro_")
+            {
+                continue;
+            }
+            let logical = match node.kind() {
+                "assign" => Some(None),
+                "op_assign" => logical_assignment(doc, node).map(Some),
+                _ => None,
+            };
+            if let Some(logical) = logical {
+                for id in node
+                    .children_by_field_name("lhs", &mut node.walk())
+                    .filter(|id| {
+                        (instance && id.kind() == "instance_var" || id.kind() == "class_var")
+                            && !id.is_missing()
+                            && !declared.contains(&id.id())
+                    })
+                {
+                    let lazy = match logical {
+                        Some(false) if id.kind() == "instance_var" => LazyField::OrAssign,
+                        // A block may never run, which leaves the field nil.
+                        _ if constructor
+                            && id.kind() == "instance_var"
+                            && !syntax::ancestors(id).take_while(|&n| n != method).any(|n| {
+                                matches!(n.kind(), "block" | "proc" | "while" | "until")
+                            }) =>
+                        {
+                            LazyField::Nested
+                        }
+                        _ => LazyField::Later,
+                    };
+                    let name = doc.source(id);
+                    let ty = field_initializer(&self.paths, doc, node, id);
+                    let known = self.fields.get(owner).is_some_and(|ids| {
+                        ids.iter().map(|&i| &self.declarations[i]).any(|d| {
+                            d.name == name
+                                && (d.field_restriction || d.lazy_field == Some(lazy) && d.ty == ty)
+                        })
+                    });
+                    if known {
+                        continue;
+                    }
+                    let kind = if id.kind() == "class_var" {
+                        DeclarationKind::Variable
+                    } else {
+                        DeclarationKind::Field
+                    };
+                    self.declare(doc, node, id, owner, kind);
+                    let write = self.declarations.last_mut().unwrap();
+                    write.generated = true;
+                    write.lazy_field = Some(lazy);
+                    write.saved = None;
+                    write.signature = match &write.ty {
+                        Some(Summary::Named(ty)) => format!("{name} : {ty}"),
+                        _ => name.to_owned(),
+                    };
+                }
+            }
+            let start = pending.len();
+            pending.extend(node.named_children(&mut node.walk()));
+            pending[start..].reverse();
+        }
+    }
+
     // Reverse lookup is only needed for an open receiver. Build this after
     // expansion so generated names and visibility are final. Store offsets,
     // never a second copy of the declarations or their names.
@@ -2344,7 +2445,7 @@ impl Index {
                     } else if node.kind() == "macro_def" {
                         macros::expression(&self.paths, doc, body?)
                     } else if matches!(kind, DeclarationKind::Field | DeclarationKind::Variable) {
-                        field_initializer(&self.paths, doc, node)
+                        field_initializer(&self.paths, doc, node, id)
                     } else if node.kind() == "const_assign" {
                         returns::constant(&self.paths, doc, node, owner)
                     } else {
@@ -2589,6 +2690,7 @@ impl Index {
         }
         // Keep direct constructor and setter writes. Lazy defaults can
         // also occur inside alternatives. Never cross a block boundary.
+        let mut declared = vec![];
         if kind == DeclarationKind::Method
             && class.is_none()
             && let Some(body) = body
@@ -2628,11 +2730,15 @@ impl Index {
                         {
                             self.declare(doc, node, field, owner, DeclarationKind::Field);
                             self.declarations.last_mut().unwrap().generated = true;
+                            declared.push(field.id());
                         }
                     }
                     _ => {}
                 }
             }
+        }
+        if node.kind() == "method_def" && !owner.is_empty() {
+            self.field_writes(doc, node, owner, &declared);
         }
         if let (Some(owner), Some(body)) = (nested, body) {
             let sites = self.sites.len();

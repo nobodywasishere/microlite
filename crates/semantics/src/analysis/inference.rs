@@ -642,6 +642,14 @@ impl<'a> Ctx<'a> {
                     }
                     return self.field_type(&owner, self.doc.source(expr));
                 };
+                // A write does not narrow a field: another method can change it
+                // before the read. The storage type covers this write too.
+                if expr != id
+                    && expr.kind() != "identifier"
+                    && let Some(ty) = self.storage_type(expr)
+                {
+                    return Some(ty);
+                }
                 if let Some(root) = conditions::joined_at(id, expr) {
                     return narrow(self.joined_type(root, id, depth));
                 }
