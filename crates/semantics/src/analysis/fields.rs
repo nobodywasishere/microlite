@@ -2,7 +2,7 @@
 //! A field restriction constrains every constructor. Without one, compatible
 //! constructor paths contribute their evidence independently.
 use super::{Ctx, Declaration, Node, Receiver, Summary, unions::Results};
-use crate::index::LazyField;
+use crate::index::{DeclarationKind, LazyField};
 use crate::types::unions::UNKNOWN;
 use microlite_types::Limits;
 
@@ -53,22 +53,49 @@ fn write(field: &Declaration) -> bool {
 impl Ctx<'_> {
     fn field_sources(&self, target: &Receiver, name: &str) -> Vec<(&str, &Declaration)> {
         let mut fields = vec![];
-        for owner in self.lineage(target) {
+        let mut class = 0;
+        for (position, owner) in self.lineage(target).into_iter().enumerate() {
+            // A module adds its fields to the class that includes it.
+            if !self.is_module(&owner) {
+                class = position;
+            }
             for (uri, index) in self.contributing(&owner) {
                 if let Some(ids) = index.fields.get(&owner) {
                     for &id in ids {
                         let field = &index.declarations[id];
                         if field.name == name {
-                            fields.push((*uri, field));
+                            fields.push((class, *uri, field));
                         }
                     }
                 }
             }
         }
-        if fields.iter().any(|(_, d)| d.field_restriction) {
-            fields.retain(|(_, d)| d.field_restriction);
+        if fields.iter().any(|(_, _, d)| d.field_restriction) {
+            fields.retain(|(_, _, d)| d.field_restriction);
         }
-        fields
+        // The topmost class with the field fixes its type. Crystal checks a
+        // write in a subclass against that type instead of extending it.
+        if let Some(top) = fields.iter().map(|(class, ..)| *class).max() {
+            let introduced = fields.iter().all(|(class, _, d)| *class != top || write(d));
+            fields.retain(|(class, _, d)| *class == top || !introduced && !write(d));
+        }
+        fields.into_iter().map(|(_, uri, d)| (uri, d)).collect()
+    }
+
+    fn is_module(&self, name: &str) -> bool {
+        self.type_declarations(name)
+            .any(|d| d.kind == DeclarationKind::Module)
+    }
+
+    // A union that holds a class already holds its subclasses.
+    fn covers(&self, class: &str, arm: &str) -> bool {
+        class != arm
+            && class != UNKNOWN
+            && !self.is_module(class)
+            && self
+                .lineage(&self.paths.member(arm))
+                .iter()
+                .any(|parent| *parent == class)
     }
 
     pub(super) fn field_targets(&self, target: &Receiver, name: &str) -> Vec<(&str, &Declaration)> {
@@ -164,6 +191,7 @@ impl Ctx<'_> {
         // Crystal fixes the storage type from the writes it can type on its
         // own and checks the others against it. An unresolved write adds
         // nothing unless every known value is nil.
+        let mut nil = false;
         if fields_empty
             && writes
                 .iter()
@@ -171,7 +199,15 @@ impl Ctx<'_> {
         {
             // No constructor sets the field, so it starts out as nil.
             result.add("Nil", false)?;
+            nil = true;
         }
+        let mut arms = match result.name() {
+            Some(ty) if !fields_empty || nil => super::unions::members(&ty)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        };
         let mut unresolved = false;
         let mut known = !fields_empty;
         for (_, field) in &writes {
@@ -182,12 +218,18 @@ impl Ctx<'_> {
                 } else {
                     known = true;
                     only_nil &= arm == "Nil";
-                    result.add(arm, false)?;
+                    arms.push(arm.to_owned());
                 }
             }
         }
         if !known {
             return None;
+        }
+        let mut result = Results::new(&self.paths);
+        for arm in &arms {
+            if !arms.iter().any(|class| self.covers(class, arm)) {
+                result.add(arm, false)?;
+            }
         }
         if only_nil && unresolved {
             result.add(UNKNOWN, false)?;
