@@ -807,3 +807,34 @@ end";
     }
     assert_eq!(query(lib, "missing.@cap¦tion", "definition"), json!([]));
 }
+
+#[test]
+fn completion_describes_a_field_by_its_declaration_not_an_earlier_write() {
+    let result = query(
+        "",
+        "class Source
+  def reset
+    @lines = nil
+    @extra = 1
+  end
+  def show
+    @¦
+  end
+  # Lines of code.
+  @lines : Array(String)?
+end",
+        "completion",
+    );
+    let items = result
+        .as_array()
+        .or_else(|| result["items"].as_array())
+        .unwrap();
+    let detail = |label: &str| {
+        let item = items.iter().find(|i| i["label"] == label).unwrap();
+        (item["detail"].as_str().unwrap(), &item["documentation"])
+    };
+    let (lines, docs) = detail("@lines");
+    assert_eq!(lines, "@lines : Array(String)?");
+    assert!(docs.to_string().contains("Lines of code."), "{docs}");
+    assert_eq!(detail("@extra").0, "@extra : Int32");
+}

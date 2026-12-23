@@ -129,6 +129,8 @@ fn declarations(
     in_macro: bool,
     out: &mut Candidates<'_>,
 ) {
+    // A write such as `@name = nil` can come before the field's declaration.
+    let mut writes = vec![];
     for (uri, d) in ctx.declarations() {
         if !(out.include)(uri, d) || d.owner().is_empty() && d.private && uri != ctx.uri {
             continue;
@@ -167,9 +169,16 @@ fn declarations(
         } else if d.kind == DeclarationKind::Field
             && owner.is_some_and(|r| !r.class && r.name == d.owner())
         {
+            if d.lazy_field.is_some_and(|lazy| lazy.is_write()) {
+                writes.push(d);
+                continue;
+            }
             out.add(&d.name, Field, &d.signature, d.documentation.as_deref());
         } else if d.callable() && d.owner().is_empty() && owner.is_some() {
             out.method(ctx, d);
         }
+    }
+    for d in writes {
+        out.add(&d.name, Field, &d.signature, d.documentation.as_deref());
     }
 }
