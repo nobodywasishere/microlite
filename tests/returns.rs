@@ -1148,3 +1148,45 @@ end"#;
         );
     }
 }
+
+#[test]
+fn indexed_generic_constructors_keep_uncertain_initializers_bare() {
+    let lib = r#"class Boxed(T)
+  def initialize(@value : T); end
+end
+class Tw(T)
+  def initialize(@a : T, b : Int32); end
+  def initialize(s : String, @a : T); end
+end
+class Tagged(T)
+  def initialize(@a : T, b : Int32); end
+  def initialize(@a : T, b : String); end
+end
+def make(v)
+  Tw.new("a", v)
+end
+def tagged(v)
+  Tagged.new(v, "s")
+end
+def guard(v)
+  if v.is_a?(String)
+    Boxed.new(v)
+  else
+    Boxed.new(1.5)
+  end
+end"#;
+    for (call, expected) in [
+        // Both initializers accept a string and an integer.
+        ("make(1)", "Tw"),
+        ("make('c')", "Tw(Char)"),
+        ("tagged(1)", "Tagged(Int32)"),
+        // The other branch never runs for this argument.
+        ("guard(1)", "Boxed(Float64)"),
+    ] {
+        assert_eq!(
+            query(lib, &format!("result = {call}\nres¦ult"), "hover")["contents"]["value"],
+            format!("result : {expected}"),
+            "{call}"
+        );
+    }
+}

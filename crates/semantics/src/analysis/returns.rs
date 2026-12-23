@@ -663,13 +663,8 @@ impl<'a> Ctx<'a> {
                         candidates.iter().map(|&(_, d)| d),
                         budget,
                     ) {
-                    let inferred = if let [(_, ctor)] = candidates.as_slice() {
-                        self.indexed_constructor_type(
-                            &class, ctor, target, method, shape, call, budget,
-                        )
-                    } else {
-                        None
-                    };
+                    let inferred =
+                        self.indexed_constructor_type(&class, target, method, shape, call, budget);
                     Receiver {
                         name: inferred.unwrap_or(class.name),
                         class: false,
@@ -817,29 +812,38 @@ impl<'a> Ctx<'a> {
     }
 
     // Like live constructor inference, only specialize a bare generic
-    // when the chosen initializer supplies evidence. Unlike overload
+    // when a single initializer accepts the call. Unlike overload
     // ranking, these inputs must see the outer method's actual arguments.
     fn indexed_constructor_type(
         &self,
         class: &Receiver,
-        ctor: &Declaration,
         target: &Receiver,
         method: &Declaration,
         shape: &CallShape,
         call: Option<Inputs<'a, '_>>,
         budget: &mut u8,
     ) -> Option<crate::types::TypeRef> {
-        if shape.block || ctor.name != "initialize" || class.name != ctor.owner() {
+        use crate::index::ParameterKind::{Keywords, Splat};
+        if shape.block {
             return None;
         }
-        self.type_parameters(ctor.owner())?;
+        let params = self.type_parameters(&class.name)?;
         let args = shape.args.as_ref()?;
-        let slots = map_slots(ctor, args.labels.iter().map(Option::as_deref), true)?;
-        if ctor.parameters.iter().any(|param| {
-            matches!(
-                param.kind,
-                crate::index::ParameterKind::Splat | crate::index::ParameterKind::Keywords
-            )
+        let mut candidates = self
+            .lookup(class, "new", true)
+            .into_iter()
+            .filter(|(_, d)| !d.accepts_block())
+            .filter_map(|(_, d)| {
+                let slots = map_slots(d, args.labels.iter().map(Option::as_deref), true)?;
+                Some((d, slots))
+            })
+            .collect::<Vec<_>>();
+        if candidates.iter().any(|(d, _)| {
+            d.name != "initialize"
+                || class.name != d.owner()
+                || d.parameters
+                    .iter()
+                    .any(|p| matches!(p.kind, Splat | Keywords))
         }) {
             return None;
         }
@@ -847,12 +851,45 @@ impl<'a> Ctx<'a> {
         let mut types = vec![None; args.labels.len()];
         let limited = shape.visit_inputs(
             method,
-            |i| crate::parameters::restriction(&ctor.parameters[slots[i]]).is_some(),
+            |i| {
+                candidates.iter().any(|(d, slots)| {
+                    crate::parameters::restriction(&d.parameters[slots[i]]).is_some()
+                })
+            },
             |i, arg| types[i] = self.input_type(target, method, arg, call, budget),
         );
         self.queries.dependencies.read_summary(limited);
+        // The enclosing call rules out this branch.
+        if types.iter().flatten().any(|ty| *ty == "NoReturn") {
+            return Some(self.paths.typed("NoReturn"));
+        }
+        // An argument that no arm of a concrete restriction accepts rules
+        // out its initializer. Anything less certain leaves it in play.
+        candidates.retain(|(d, slots)| {
+            slots.iter().zip(&types).all(|(&slot, ty)| {
+                let Some(ty) = ty else { return true };
+                let Some(pattern) = crate::parameters::restriction(&d.parameters[slot]) else {
+                    return true;
+                };
+                if params
+                    .iter()
+                    .any(|name| crate::syntax::offsets(pattern, name).next().is_some())
+                {
+                    return true;
+                }
+                self.specialize(class, d.owner(), pattern)
+                    .is_none_or(|pattern| {
+                        unions::members(ty).iter().any(|arm| {
+                            *arm == UNKNOWN || self.argument_type_rank(arm, &pattern, false) > 0
+                        })
+                    })
+            })
+        });
+        let [(ctor, slots)] = candidates.as_slice() else {
+            return None;
+        };
         let mut dispatch = Dispatch::default();
-        dispatch.supply_arguments(ctor, &slots, &types);
+        dispatch.supply_arguments(ctor, slots, &types);
         let name = self.constructed_from_dispatch(class, ctor, &dispatch)?;
         Some(self.paths.typed(&name))
     }
