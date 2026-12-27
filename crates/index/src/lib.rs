@@ -1023,10 +1023,16 @@ fn summarize_input<'a>(
             let Some(writes) = conditions::writes(doc, body, expr, budget, false) else {
                 // A block parameter shadows the enclosing method's locals.
                 // Follow its actual receiver, never a same-named outer input.
-                let block = crate::syntax::ancestors(expr)
+                // A nested block can also capture it from a block around it.
+                let (block, params) = crate::syntax::ancestors(expr)
                     .take_while(|n| *n != body)
-                    .find(|n| n.kind() == "block")?;
-                let params = block.child_by_field_name("params")?;
+                    .filter(|n| n.kind() == "block")
+                    .filter_map(|n| Some((n, n.child_by_field_name("params")?)))
+                    .find(|(_, params)| {
+                        crate::syntax::offsets(doc.source(*params), doc.source(expr))
+                            .next()
+                            .is_some()
+                    })?;
                 let names = params
                     .named_children(&mut params.walk())
                     .filter(|n| !n.is_extra())
