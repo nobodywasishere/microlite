@@ -1539,20 +1539,26 @@ fn receiver_projection(
         }
         "identifier" => {
             let mut budget = crate::deferred::budget(Limits::INDEX_WRITE_STEPS);
-            let writes = conditions::writes_before(
-                doc,
-                method.child_by_field_name("body")?,
-                expr,
-                &mut budget,
-            )?;
+            let body = method.child_by_field_name("body")?;
+            let writes = conditions::writes_before(doc, body, expr, &mut budget)?;
             if writes.as_slice() == [None] {
                 return summarize_expr(paths, doc, method, expr);
             }
-            // Follow literal initializers without chasing arbitrary local
-            // calls back into this projection.
+            // Follow literal initializers and sends to an argument without
+            // chasing other locals back into this projection.
             let mut arms = Vec::new();
             summarize_writes(paths, doc, method, expr, writes, &mut arms, |rhs| {
-                literal_summary(paths, doc, rhs).map(Summary::Named)
+                if let Some(ty) = literal_summary(paths, doc, rhs) {
+                    return Some(Summary::Named(ty));
+                }
+                projection(paths, doc, rhs, |obj| {
+                    argument_summary(paths, doc, method, doc.source(obj))
+                        .filter(|_| obj.kind() == "identifier")
+                        .filter(|_| {
+                            conditions::writes_before(doc, body, obj, &mut budget)
+                                .is_some_and(|writes| writes.as_slice() == [None])
+                        })
+                })
             })?;
             alternatives(arms)
         }

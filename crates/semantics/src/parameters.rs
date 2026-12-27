@@ -633,6 +633,9 @@ impl<'a> Ctx<'a> {
             let api = self.call_macro_api(call);
             let types = self.call_evidence(call, depth, api.is_some());
             result.retain(|(_, d, slots)| !d.foreign || self.lib_arguments(call, d, slots, &types));
+            if api.is_none() && result.len() > 1 {
+                self.exclude_instances(call, &mut result, depth);
+            }
             let selected = select(
                 self,
                 result,
@@ -665,6 +668,33 @@ impl<'a> Ctx<'a> {
             return zero_argument_matches(result);
         }
         result
+    }
+
+    // `load(Note)` passes the class itself. Its type isn't ranked, but an
+    // overload that only takes instances of a class can't accept it.
+    fn exclude_instances<'b>(
+        &self,
+        call: &Call<'a>,
+        result: &mut Vec<(&'b str, &'b Declaration, Vec<usize>)>,
+        depth: u8,
+    ) {
+        for (i, arg) in call.args.iter().enumerate() {
+            let arg = arg.value();
+            if !matches!(arg.kind(), "constant" | "generic_instance_type")
+                || !self
+                    .receiver(arg, depth)
+                    .is_some_and(|ty| ty.class && ty.name != UNKNOWN)
+            {
+                continue;
+            }
+            let accepts = |d: &Declaration, slot: usize| {
+                restriction(&d.parameters[slot])
+                    .is_none_or(|wanted| self.accepts_class(call.method, d, wanted))
+            };
+            if result.iter().any(|(_, d, slots)| accepts(d, slots[i])) {
+                result.retain(|(_, d, slots)| accepts(d, slots[i]));
+            }
+        }
     }
 
     // Normal navigation can show the signature of an invalid call to help
