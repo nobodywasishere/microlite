@@ -2387,7 +2387,8 @@ impl Index {
 
     // Reverse lookup is only needed for an open receiver. Build this after
     // expansion so generated names and visibility are final. Store offsets,
-    // never a second copy of the declarations or their names.
+    // never a second copy of the declarations or their names. Protected
+    // methods are included because access depends on the calling type.
     pub fn instance_methods(&self, name: &str) -> impl Iterator<Item = &Declaration> {
         let ids = self.by_member.get_or_init(|| {
             let mut ids: Vec<_> = self
@@ -2402,7 +2403,6 @@ impl Index {
                         && !d.private
                         && !d.owner().is_empty()
                         && d.macro_scope.is_none()
-                        && !d.protected
                         && d.name != "initialize"
                 })
                 .collect();
@@ -3069,12 +3069,12 @@ end"#;
         let doc = Document::new(&mut crate::parser(), text.into(), 0);
         let mut index = Index::collect(&doc);
         assert_eq!(index.instance_methods("ready").count(), 1);
-        assert_eq!(index.instance_methods("emit").count(), 2);
+        assert_eq!(index.instance_methods("emit").count(), 3);
         assert_eq!(index.instance_methods("em").count(), 0);
         let mut added = index.instance_methods("emit").next().unwrap().clone();
         added.set_owner("Printer");
         index.push(added);
-        assert_eq!(index.instance_methods("emit").count(), 3);
+        assert_eq!(index.instance_methods("emit").count(), 4);
         assert_eq!(index.instance_methods("ready").count(), 1);
     }
 }

@@ -96,3 +96,41 @@ fn protected_access_respects_inheritance_and_the_outer_namespace() {
         }
     }
 }
+
+#[test]
+fn a_protected_operation_identifies_an_untyped_receiver_where_it_is_accessible() {
+    let targets = |source: &str| query(source, "definition").as_array().unwrap().len();
+    for class in [
+        "Devices::Channel",
+        "Child < Devices::Channel",
+        "Devices::Net::Client",
+        "Stranger",
+    ] {
+        let expected = usize::from(class != "Stranger");
+        for op in [
+            "other.to¦ken",
+            "other.se¦cret = 1",
+            "other.se¦nd(\"a\")",
+            "copy = other\n copy.to¦ken",
+            "other.try { |item| item.to¦ken }",
+        ] {
+            let source = format!("class {class}\n def run(other)\n {op}\n end\nend");
+            assert_eq!(targets(&source), expected, "{source}");
+        }
+    }
+    // Neither a class outside the hierarchy nor the top level can use these.
+    assert_eq!(targets("def run(other)\n other.to¦ken\nend"), 0);
+    // Private methods never accept another receiver.
+    assert_eq!(
+        targets("class Devices::Channel\n def run(other)\n other.inter¦nal\n end\nend"),
+        0
+    );
+}
+
+#[test]
+fn an_inaccessible_protected_method_does_not_compete_with_a_public_one() {
+    let source = "class Badge\n def token; end\nend\nclass Stranger\n def run(other)\n other.to¦ken\n end\nend";
+    let hits = query(source, "definition");
+    assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
+    assert_eq!(hits[0]["uri"], "file:///main.cr", "{hits}");
+}

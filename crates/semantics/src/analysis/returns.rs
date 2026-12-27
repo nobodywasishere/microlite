@@ -167,7 +167,8 @@ impl<'a> Ctx<'a> {
         let base = super::generics::base(&target.name);
         let mut budget = Limits::summary_budget(depth)?;
         for (uri, child) in self.instance_methods_named(&method.name) {
-            if child.owner() == base
+            if child.protected
+                || child.owner() == base
                 || child.is_abstract()
                 || !self.overrides(target, child, method)
                 || !self

@@ -175,6 +175,10 @@ impl<'a> Ctx<'a> {
                     Limits::hit("STRUCTURAL_VISITS");
                     None
                 })?;
+                // An inaccessible method says nothing about this receiver.
+                if !self.accessible(expr, d) {
+                    continue;
+                }
                 declared = true;
                 if self.accepts_operation(&call, d) {
                     owners.insert(d.owner());
@@ -384,7 +388,9 @@ impl<'a> Ctx<'a> {
             for req in &requirements {
                 let mut methods = self.lookup(&recv, &req.name, true);
                 methods.retain(|(_, d)| {
-                    !d.protected && !d.is_abstract() && d.kind == DeclarationKind::Method
+                    self.accessible(req.expr, d)
+                        && !d.is_abstract()
+                        && d.kind == DeclarationKind::Method
                 });
                 let methods = self.applicable_overloads(req.expr, &recv, methods);
                 if methods.is_empty() {
@@ -452,7 +458,7 @@ impl<'a> Ctx<'a> {
         let mut seen = BTreeSet::new();
         let mut results = Vec::new();
         for method @ (_, d) in self.lookup(receiver, name, true) {
-            if d.protected || !self.accepts_operation(call, d) {
+            if !self.accepts_operation(call, d) {
                 continue;
             }
             if let Some(crate::index::Summary::Named(ty)) = self.indexed_summary(d)
@@ -695,8 +701,7 @@ impl<'a> Ctx<'a> {
             self.lookup(&receiver, &reader.name, true)
                 .into_iter()
                 .any(|(_, d)| {
-                    !d.protected
-                        && self.open_result_slot(&receiver, d)
+                    self.open_result_slot(&receiver, d)
                         && reads.iter().all(|r| self.accepts_operation(&r.call, d))
                 })
         });
@@ -734,7 +739,7 @@ impl<'a> Ctx<'a> {
     fn project(&self, owner: &str, req: &Requirement<'a>, fuel: &mut u8) -> Option<Receiver> {
         let recv = self.open_receiver(owner);
         let mut methods = self.lookup(&recv, &req.name, true);
-        methods.retain(|(_, d)| !d.protected && self.accepts_operation(&req.call, d));
+        methods.retain(|(_, d)| self.accepts_operation(&req.call, d));
         // An open slot and a known result need not share a method origin.
         if methods.iter().any(|(_, d)| self.open_result_slot(&recv, d)) {
             return None;
@@ -782,7 +787,11 @@ impl<'a> Ctx<'a> {
             })
     }
 
+    // Protected methods count only where the call itself may use them.
     fn accepts_operation(&self, call: &Call<'a>, method: &Declaration) -> bool {
+        if !self.accessible(call.method, method) {
+            return false;
+        }
         let Some(slots) = call.mapping(method, true) else {
             return false;
         };
