@@ -659,6 +659,8 @@ fn same_definition_lines(old: &Index, next: &Index) -> bool {
         .all(|(a, b)| a.macro_scope.is_none() || a.range.start_line() == b.range.start_line())
 }
 
+const HYGIENIC: &str = "__microlite_macro_";
+
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Live {
     // Reflection and runtime lookup share the same require order and
@@ -1311,9 +1313,7 @@ impl Live {
                 continue;
             }
             // Hygienic temporary names include the invocation byte offset.
-            if source.contains("__microlite_macro_") {
-                live.position_sensitive.insert(uri.into());
-            }
+            let hygienic = source.contains(HYGIENIC);
             if depth == 0 {
                 trail.block = effects.block;
             }
@@ -1349,6 +1349,9 @@ impl Live {
                 let Some(rendered) =
                     Index::rendered_fragment(&generated, &mut parser, source, &owner)
                 else {
+                    if hygienic {
+                        live.position_sensitive.insert(uri.into());
+                    }
                     if local {
                         file.open_owners.insert(owner);
                     } else {
@@ -1359,6 +1362,10 @@ impl Live {
                 let (index, doc) = rendered.into_parts();
                 (index, Some(doc))
             };
+            // Most temporaries are locals that the overlay never records.
+            if hygienic && fragment.mentions(HYGIENIC) {
+                live.position_sensitive.insert(uri.into());
+            }
             if let Some(ids) = fallback {
                 for id in ids {
                     let d = &original.declarations[id];
@@ -2569,6 +2576,35 @@ end"#;
         assert!(live.refresh("source", &old, &next));
         let moved = index(&format!("\n{source}"));
         assert!(!live.refresh("source", &next, &moved));
+    }
+
+    #[test]
+    fn hygienic_locals_in_generated_bodies_do_not_pin_the_invocation() {
+        for (body, pinned) in [
+            ("%value = run; take(%value) if %value", false),
+            ("@%value = 1", true),
+            ("inner(%value)", false),
+        ] {
+            let source = format!(
+                "macro inner(name)\n def nested_{{{{name}}}}; end\nend\nmacro emit\n def show\n {body}\n nil\n end\nend\nclass Box\n emit\nend"
+            );
+            let old = index(&source);
+            let mut live = collect(&old);
+            assert_eq!(live.position_sensitive.contains("source"), pinned, "{body}");
+            let moved = index(&source.replace("class Box", " class Box"));
+            assert_eq!(live.refresh("source", &old, &moved), !pinned, "{body}");
+            if !pinned {
+                let fresh = collect(&moved);
+                let bytes = |live: &Live| live.get("source").unwrap().1.cache_bytes();
+                assert!(bytes(&live) == bytes(&fresh), "{body}");
+            }
+        }
+        // A nested call receives the name, so its output can depend on it.
+        let source = "macro inner(name)\n def nested_{{name}}; end\nend\nmacro emit\n inner(%value)\nend\nclass Box\n emit\nend";
+        let old = index(source);
+        let mut live = collect(&old);
+        let moved = index(&source.replace("class Box", " class Box"));
+        assert!(!live.refresh("source", &old, &moved));
     }
 
     #[test]
