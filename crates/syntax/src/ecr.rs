@@ -46,6 +46,25 @@ pub fn tags(text: &str) -> impl Iterator<Item = Tag> + '_ {
 #[derive(Clone)]
 pub struct Template {
     code: Box<[Range<usize>]>,
+    format: Format,
+}
+
+/// How a source file embeds Crystal. A Jbuilder template is plain Crystal,
+/// but it runs inside its caller and can use the caller's variables.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum Format {
+    #[default]
+    Crystal,
+    Ecr,
+    Jbuilder,
+}
+
+impl Format {
+    pub fn is_template(self) -> bool {
+        self != Self::Crystal
+    }
 }
 
 impl Template {
@@ -63,6 +82,26 @@ impl Template {
         }
         Self {
             code: code.into_boxed_slice(),
+            format: Format::Ecr,
+        }
+    }
+
+    pub fn jbuilder(text: &str) -> Self {
+        Self {
+            code: std::iter::once(0..text.len()).collect(),
+            format: Format::Jbuilder,
+        }
+    }
+
+    pub fn format(&self) -> Format {
+        self.format
+    }
+
+    /// The same kind of template after an edit.
+    pub fn update(&self, text: &str) -> Self {
+        match self.format {
+            Format::Jbuilder => Self::jbuilder(text),
+            _ => Self::new(text),
         }
     }
 

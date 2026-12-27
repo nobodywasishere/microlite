@@ -102,7 +102,7 @@ impl AnalysisHost {
         let mut spellings = labels.clone();
         spellings.insert(name);
         for (uri, source) in &self.workspace.sources {
-            if source.template
+            if source.format.is_template()
                 || !(source.text.contains(&field)
                     || labels.iter().any(|label| {
                         source.text.match_indices(label).any(|(i, _)| {

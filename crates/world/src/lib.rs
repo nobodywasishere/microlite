@@ -96,7 +96,10 @@ impl Snapshot<'_> {
     pub fn is_template(&self, uri: &str) -> bool {
         match self.open.get(uri) {
             Some(f) => f.doc.template.is_some(),
-            None => self.sources.get(uri).is_some_and(|s| s.template),
+            None => self
+                .sources
+                .get(uri)
+                .is_some_and(|s| s.format.is_template()),
         }
     }
 
@@ -109,7 +112,7 @@ impl Snapshot<'_> {
             let mut parser = crate::parser();
             if source.needs_view(target, false) {
                 let raw =
-                    Document::project_guards(&mut parser, &source.text, 0, source.template, &[]);
+                    Document::project_guards(&mut parser, &source.text, 0, source.format, &[]);
                 visit(
                     View::select(target, &raw)
                         .as_ref()

@@ -595,8 +595,8 @@ function macroInputs(context, client) {
         relative.split("/").some(p => !p || p === "." || p === "..")) return send(ticket, unavailable);
 
     const file = { key, root, relative, uri, ticket, revision: 0 };
-    // Crystal and ECR already have a workspace watcher in syncFiles.
-    if (!/\.(cr|ecr)$/.test(relative)) {
+    // Crystal, ECR and Jbuilder already have a workspace watcher in syncFiles.
+    if (!/\.(cr|ecr|jbuilder)$/.test(relative)) {
       const literal = relative.replace(/[\[\]*?{}]/g, "[$&]");
       const pattern = new vscode.RelativePattern(root, literal);
       const watcher = file.watcher = workspace.createFileSystemWatcher(pattern);
@@ -803,7 +803,7 @@ function syncFiles(context, client, library) {
     const root = roots.find(folder => key.startsWith(folder));
     return root && key.slice(root.length).split("/").some(part => excluded.has(part));
   }
-  const pattern = "**/{*.cr,*.ecr,shard.yml}";
+  const pattern = "**/{*.cr,*.ecr,*.jbuilder,shard.yml}";
   const watcher = workspace.createFileSystemWatcher(pattern);
   const reading = new Map();
   client.reading = reading;
@@ -887,7 +887,7 @@ function syncFiles(context, client, library) {
     const exclude = `**/{${[...excluded].join(",")}}/**`;
     // Keep the existing source budget independent of the dependency count.
     const [found, manifests] = await Promise.all([
-      workspace.findFiles("**/*.{cr,ecr}", exclude, limit + 1),
+      workspace.findFiles("**/*.{cr,ecr,jbuilder}", exclude, limit + 1),
       workspace.findFiles("**/shard.yml", exclude)
     ]);
     const sources = library ? found.filter(f => !f.toString().startsWith(library.rootUri + "/")) : found;

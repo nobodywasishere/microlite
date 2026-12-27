@@ -140,15 +140,15 @@ impl AnalysisHost {
         let macro_sdk = sdk && uri.ends_with("/compiler/crystal/macros.cr");
         match text {
             Some(text) => {
-                let template = self.parse_as_template(uri, language, text);
+                let format = self.source_format(uri, language, text);
                 let key = if sdk {
-                    (self.workspace.sdk_cache.is_some() && !template)
+                    (self.workspace.sdk_cache.is_some() && !format.is_template())
                         .then(|| IndexCache::sdk_key(text))
                 } else {
                     self.workspace
                         .project_cache
                         .as_ref()
-                        .map(|_| Source::cache_key(text, template, self.target(uri)))
+                        .map(|_| Source::cache_key(text, format, self.target(uri)))
                 };
                 // Share declarations across targets unless collecting the
                 // file evaluated an import guard or skip_file directive.
@@ -207,7 +207,7 @@ impl AnalysisHost {
                 // a syntax tree nor declarations until a program imports it.
                 if sdk
                     && !macro_sdk
-                    && !template
+                    && !format.is_template()
                     && cached.is_none()
                     && self.workspace.index_state == IndexState::Scanning
                     && let Some(config) = self.workspace.sdk_config.clone()
@@ -237,17 +237,14 @@ impl AnalysisHost {
                     // still get a fresh parse before the overlay can close.
                     let matching = self.workspace.open.get(uri).filter(|_| current);
                     let (doc, index) = if let Some(file) = matching
-                        && file.doc.template.is_some() == template
+                        && file.doc.format() == format
                         && file.doc.recovered_dots.is_empty()
                         && !file.doc.tree.root_node().has_error()
                     {
                         (file.doc.clone(), file.index.clone())
                     } else {
-                        let doc = if template {
-                            Document::new_ecr(&mut self.workspace.parser, text.to_owned(), 0)
-                        } else {
-                            Document::new(&mut self.workspace.parser, text.to_owned(), 0)
-                        };
+                        let doc =
+                            Document::parse(&mut self.workspace.parser, text.to_owned(), 0, format);
                         let paths = if let Some(file) = matching {
                             file.index.paths.clone()
                         } else if self.workspace.disk.contains_key(uri) {
@@ -367,11 +364,8 @@ impl AnalysisHost {
     }
 
     fn open_document(&mut self, uri: &str, language: Option<&str>, version: i64, text: String) {
-        let doc = if self.parse_as_template(uri, language, &text) {
-            Document::new_ecr(&mut self.workspace.parser, text, version)
-        } else {
-            Document::new(&mut self.workspace.parser, text, version)
-        };
+        let format = self.source_format(uri, language, &text);
+        let doc = Document::parse(&mut self.workspace.parser, text, version, format);
         let saved = self.workspace.matches_disk(uri, &doc);
         let changed = (self.workspace.open.contains_key(uri) || !saved) && !self.foreign(uri);
         // The overlay needs its own syntax tree, but declarations contain

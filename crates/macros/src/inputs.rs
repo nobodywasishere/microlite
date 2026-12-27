@@ -39,6 +39,19 @@ impl<'a> Inputs<'a> {
         self.host.ecr(uri)
     }
 
+    // Jbuilder compiles a template with its own program. Following a render
+    // only needs the filename among the arguments, never the output.
+    pub(crate) fn jbuilder<'s>(uri: &str, argv: &'s [String]) -> Option<&'s str> {
+        match argv {
+            [mode, _, filename, ..]
+                if mode == "embed" && uri.ends_with("/jbuilder/template_compiler.cr") =>
+            {
+                Some(filename)
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn run(self, uri: String, argv: Vec<String>) -> Option<String> {
         self.host.run(self.root, uri, argv)
     }

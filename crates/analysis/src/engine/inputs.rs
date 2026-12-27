@@ -362,12 +362,16 @@ impl MacroHost for AnalysisHost {
                 .map(|f| &f.doc.text)
                 .or_else(|| self.workspace.sources.get(key).map(|s| &s.text))
             {
-                self.macros
-                    .inputs
-                    .lock()
-                    .unwrap()
-                    .indexed
-                    .insert(key.clone());
+                // An edit can't change whether the file exists. Adding or
+                // deleting it invalidates the program on its own.
+                if name != "file_exists?" {
+                    self.macros
+                        .inputs
+                        .lock()
+                        .unwrap()
+                        .indexed
+                        .insert(key.clone());
+                }
                 return match name {
                     "file_exists?" => Some(MacroValue::Bool(true)),
                     _ if text.len() <= MAX_FILE => Some(MacroValue::Str(text.clone())),

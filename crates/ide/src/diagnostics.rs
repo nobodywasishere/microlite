@@ -60,12 +60,7 @@ pub fn actions(doc: &Document, start: usize, end: usize) -> Vec<QuickFix> {
         let fix = issue.fix.take().unwrap();
         let mut text = doc.text.clone();
         text.replace_range(fix.span.clone(), &fix.text);
-        let parse = if doc.template.is_some() {
-            Document::new_ecr
-        } else {
-            Document::new
-        };
-        let patched = parse(&mut crate::parser(), text, doc.version);
+        let patched = Document::parse(&mut crate::parser(), text, doc.version, doc.format());
         if problems(&patched).len() >= original_count {
             continue;
         }
@@ -150,7 +145,7 @@ fn problems(doc: &Document) -> Vec<Problem> {
         }
     }
     let end = doc.text.len();
-    if doc.template.is_some() && doc.code_end(end).is_some() {
+    if doc.has_markup() && doc.code_end(end).is_some() {
         issues.push(
             Problem::new(
                 end..end,
@@ -345,7 +340,7 @@ fn close_block(doc: &Document, block: Node, at: usize) -> Problem {
         );
     }
     let text = &doc.text;
-    let closing = if doc.template.is_some() {
+    let closing = if doc.has_markup() {
         "<% end %>".into()
     } else {
         let newline = if text.contains("\r\n") {
@@ -462,7 +457,7 @@ fn syntax_problem(doc: &Document, cursor: &tree_sitter::TreeCursor) -> Option<Pr
             at
         };
         if node.kind() == "end" {
-            let insert_at = if node.is_missing() || doc.template.is_some() {
+            let insert_at = if node.is_missing() || doc.has_markup() {
                 doc.text.len()
             } else {
                 at

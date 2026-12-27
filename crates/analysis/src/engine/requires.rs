@@ -1,7 +1,7 @@
 //! Select require roots for the active program.
 use super::{AnalysisHost, Document, Project};
 use crate::requires::{Completion, Files, Resolver};
-use microlite_syntax::document::Position;
+use microlite_syntax::{document::Position, ecr::Format};
 
 impl Files for AnalysisHost {
     fn contains(&self, uri: &str) -> bool {
@@ -57,6 +57,24 @@ impl AnalysisHost {
             .into_iter()
             .map(|(range, target)| (doc.byte_span(range.start, range.end), target))
             .collect()
+    }
+
+    // Partial paths are relative to the registered template directory, which
+    // always contains the template that uses them. The nearest match wins.
+    pub(super) fn partial_target(&self, uri: &str, doc: &Document, byte: usize) -> Option<String> {
+        if doc.format() != Format::Jbuilder {
+            return None;
+        }
+        let path = crate::index::templates::partial_at(doc, byte)?;
+        let path = path.strip_suffix(".jbuilder").unwrap_or(path);
+        let root = Project::find(&self.programs.projects, uri).map_or("", |p| p.root.as_str());
+        uri.rmatch_indices('/')
+            .map(|(i, _)| &uri[..=i])
+            .take_while(|dir| dir.starts_with(root))
+            .flat_map(|dir| {
+                crate::requires::spellings(path).map(move |path| format!("{dir}{path}.jbuilder"))
+            })
+            .find(|key| self.contains(key))
     }
 
     /// Generated members only know their macro call, and other queries rely on

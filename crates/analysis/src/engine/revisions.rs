@@ -612,4 +612,22 @@ mod tests {
         server.test_open(uri, 1, "def other; end");
         assert!(server.memo.revisions.program > program);
     }
+
+    #[test]
+    fn editing_a_file_keeps_macros_that_only_check_for_it() {
+        for (check, kept) in [("file_exists?", true), ("read_file", false)] {
+            let mut server = AnalysisHost::default();
+            server.setup(serde_json::json!({"workspaceFolders":[{"uri":"file:///app"}]}));
+            let (main, view) = ("file:///app/main.cr", "file:///app/view.jbuilder");
+            let source = format!("{{% if {check}(\"view.jbuilder\") %}}def found; end{{% end %}}");
+            server.index_source(view, Some("json.one 1"), None);
+            server.index_source(main, Some(&source), None);
+            server.test_open(main, 1, &source);
+            server.test_open(view, 1, "json.one 1");
+            server.prepare_live(main).unwrap();
+            assert!(server.macros.live.file_count() > 0);
+            server.change_text(view, 2, "json.two 2");
+            assert_eq!(server.macros.live.file_count() > 0, kept, "{check}");
+        }
+    }
 }

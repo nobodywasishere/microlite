@@ -22,7 +22,7 @@ pub struct Source {
     #[serde(skip)]
     pub text: String,
     selection: Option<Box<Selection>>,
-    pub template: bool,
+    pub format: crate::syntax::ecr::Format,
     #[serde(with = "method_ranges")]
     methods: Box<[Range]>,
     words: Box<[(u32, u32)]>,
@@ -108,10 +108,10 @@ impl Spellings {
 }
 
 impl Source {
-    pub fn cache_key(text: &str, template: bool, target: &Target) -> u64 {
+    pub fn cache_key(text: &str, format: crate::syntax::ecr::Format, target: &Target) -> u64 {
         let mut key = DefaultHasher::new();
         text.hash(&mut key);
-        template.hash(&mut key);
+        format.hash(&mut key);
         // Selection offsets are only valid under the same compiler settings.
         if text.contains("{%") {
             target.hash(&mut key);
@@ -162,7 +162,7 @@ impl Source {
             .selection
             .as_ref()
             .map_or(&[][..], |s| s.hidden.as_slice());
-        Document::project_guards(parser, &self.text, 0, self.template, hidden)
+        Document::project_guards(parser, &self.text, 0, self.format, hidden)
     }
 
     pub fn collect(mut doc: Document, target: &Target) -> Self {
@@ -248,7 +248,7 @@ impl Source {
                     calls.sort_unstable();
                     return Self {
                         selection,
-                        template: doc.template.is_some(),
+                        format: doc.format(),
                         text: doc.text,
                         scopes,
                         calls: calls.into_boxed_slice(),

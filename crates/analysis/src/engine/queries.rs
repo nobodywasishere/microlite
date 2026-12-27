@@ -1,7 +1,7 @@
 //! Share document views, analysis and type caches across editor queries.
 
 use super::*;
-use crate::document::Span;
+use crate::document::{Position, Span};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
@@ -361,6 +361,18 @@ impl AnalysisHost {
                 && let Some(items) = self.require_completion(uri, doc, byte)
             {
                 return Ok(Answer::Imports(items));
+            }
+            if method == Query::Definition
+                && let Some(target) = self.partial_target(uri, doc, byte)
+            {
+                let start = Position {
+                    line: 0,
+                    character: 0,
+                };
+                let top = Span { start, end: start };
+                return Ok(Answer::Locations(vec![microlite_ide::Location::new(
+                    target, top,
+                )]));
             }
             (doc, byte, byte)
         };

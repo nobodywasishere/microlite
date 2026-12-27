@@ -57,6 +57,8 @@ Microlite tracks up to 512 auxiliary paths and caches up to 16 MiB of text per s
 
 The Rust engine processes the SDK's `run("ecr/process", filename, buffer)` directly from the live template, including when editing offline. A project generator with the same name follows the normal generator rules.
 
+Rendering a [Jbuilder](https://github.com/shootingfly/jbuilder) template also runs a generator. Microlite only reads the template's filename from `Jbuilder.embed` to find the action that renders it, so navigation in `.jbuilder` files needs no permission.
+
 Other generators require a local Crystal compiler and permission to execute arbitrary project code. On desktop VS Code use **Microlite: Allow Macro Generators for This Session** in a trusted folder. Native users opt in with `microlite --stdio --macros`. The VS Code permission is per folder and independent of checks on save. Use these options only for code you trust. A generator may execute both during analysis and during compiler checks. The web extension cannot launch programs.
 
 Microlite resolves the generator from the macro definition, builds it in a private temporary directory and passes arguments directly. It caches successful output before the surrounding macro transforms it. Dirty buffers, failed builds, pinned targets and unavailable compilers leave external results unresolved. Saves and observed file changes invalidate results. Changes to Crystal sources also invalidate compiled generators. A generator can depend on the environment, time or unobserved files, so its result can become stale. Reload the window or restart the server to clear the session.

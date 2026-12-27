@@ -330,7 +330,7 @@ fn disk_file(
 
 fn source(path: &Path, sdk: bool) -> bool {
     path.extension()
-        .is_some_and(|ext| ext == "cr" || (!sdk && ext == "ecr"))
+        .is_some_and(|ext| ext == "cr" || (!sdk && (ext == "ecr" || ext == "jbuilder")))
 }
 
 fn shard_manifest(path: &Path) -> bool {
@@ -557,7 +557,7 @@ mod tests {
     fn workspace_scans_include_templates_and_report_failures_and_truncation() {
         let root = env::temp_dir().join(format!("microlite scan {}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        for name in ["view.html.ecr", "main.cr", "ignored.txt"] {
+        for name in ["view.html.ecr", "main.cr", "page.jbuilder", "ignored.txt"] {
             fs::write(root.join(name), "").unwrap();
         }
         for dir in ["node_modules", ".cache", ".git"] {
@@ -568,7 +568,14 @@ mod tests {
             .collect::<io::Result<Vec<_>>>()
             .unwrap();
         paths.sort();
-        assert_eq!(paths, [root.join("main.cr"), root.join("view.html.ecr")]);
+        assert_eq!(
+            paths,
+            [
+                root.join("main.cr"),
+                root.join("page.jbuilder"),
+                root.join("view.html.ecr")
+            ]
+        );
         assert!(files(vec![root.join("missing")]).next().unwrap().is_err());
         let mut roots = vec![root.join("main.cr"); 10_001];
         fs::write(root.join("shard.yml"), "").unwrap();

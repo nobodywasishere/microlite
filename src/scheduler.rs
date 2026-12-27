@@ -410,6 +410,7 @@ impl<W: Write> Scheduler<W> {
                                     "registerOptions":{"watchers":[
                                         {"globPattern":"**/*.cr"},
                                         {"globPattern":"**/*.ecr"},
+                                        {"globPattern":"**/*.jbuilder"},
                                         {"globPattern":"**/shard.yml"}
                                     ]}
                                 }]}
