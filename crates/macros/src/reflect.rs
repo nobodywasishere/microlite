@@ -1087,11 +1087,11 @@ impl Context<'_> {
                 let allowed = unions::members(parent);
                 // Every possible runtime type must satisfy the restriction.
                 for member in unions::members(child) {
-                    if !self
-                        .hierarchy(member)?
-                        .iter()
-                        .any(|ty| allowed.contains(&ty.as_str()))
-                    {
+                    if !self.hierarchy(member)?.iter().any(|ty| {
+                        // Array(String) is also below the bare Array.
+                        allowed.contains(&ty.as_str())
+                            || ty.ends_with(')') && allowed.contains(&base(ty))
+                    }) {
                         return Some(Bool(false));
                     }
                 }
@@ -1910,6 +1910,27 @@ end"#,
         );
         assert_eq!(ctx.resolve("NoSuchClass | Nil"), None);
         assert_eq!(ctx.resolve("App::Int32"), None);
+    }
+
+    #[test]
+    fn generic_instances_are_below_their_bare_generic() {
+        let idx = index("class Bag(T); end\nclass Sub(T) < Bag(T); end\nclass Other(T); end");
+        let files = [("app.cr", &idx)];
+        let ctx = context(&files);
+        for (child, parent, below) in [
+            ("Bag(String)", "Bag", true),
+            ("Sub(Int32)", "Bag", true),
+            ("Bag", "Bag(String)", false),
+            ("Bag(String)", "Bag(Int32)", false),
+            ("Bag(String)", "Other", false),
+            ("Bag(String).class", "Bag", false),
+        ] {
+            assert_eq!(
+                ctx.reflect(&Type(child.into()), "<", &[Type(parent.into())]),
+                Some(Bool(below)),
+                "{child} < {parent}"
+            );
+        }
     }
 
     #[test]

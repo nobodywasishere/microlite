@@ -256,6 +256,16 @@ impl Index {
             .with_cache_paths(|| postcard::to_allocvec(self).ok())
     }
 
+    /// Whether anything recorded here contains this text. Method bodies are
+    /// not recorded, only what was learned from them.
+    pub fn mentions(&self, text: &str) -> bool {
+        self.cache_bytes().is_none_or(|bytes| {
+            bytes
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
+        })
+    }
+
     pub fn restore_lookups(&mut self) {
         // Rebuild lookup maps and give each forall a fresh lexical scope.
         let declarations = std::mem::take(&mut self.declarations);

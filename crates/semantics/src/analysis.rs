@@ -1594,6 +1594,11 @@ impl<'a> Ctx<'a> {
                         .iter()
                         .find(|(uri, _)| *uri == self.uri)?
                         .1;
+                    if let Some(host) = index.block_hosts.get(&full.start_byte()) {
+                        let host = host.as_ref()?;
+                        name = host.owner.clone();
+                        return Some(host.class);
+                    }
                     index.methods.get(&name)?.iter().find_map(|&i| {
                         let d = &index.declarations[i];
                         (d.generated
@@ -1740,6 +1745,27 @@ impl<'a> Ctx<'a> {
             return None;
         }
         self.binding(node, self.doc.source(node))
+    }
+
+    // Reject a restriction only if each arm is a class, struct or enum. A
+    // class can extend a module, and Object, Value and Class cover it too.
+    pub(crate) fn accepts_class(&self, method: Node<'a>, d: &Declaration, wanted: &str) -> bool {
+        if forall::mentions(d, wanted) {
+            return true;
+        }
+        let wanted = self.restriction_type(method, d.owner(), wanted);
+        unions::members(&wanted).iter().any(|arm| {
+            let name = generics::base(arm);
+            if arm.ends_with(".class") || matches!(name, "Object" | "Value" | "Class") {
+                return true;
+            }
+            let targets = self.constant_targets(name);
+            targets.is_empty()
+                || targets.iter().any(|(_, d)| {
+                    use DeclarationKind::{Class, Enum, Struct};
+                    !matches!(d.kind, Class | Enum | Struct) || d.is_lib()
+                })
+        })
     }
 
     fn constant_targets(&self, path: &str) -> Vec<(&str, &Declaration)> {

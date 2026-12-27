@@ -59,6 +59,9 @@ pub struct Index {
     pub template_origins: Vec<String>,
     pub guarded_templates: bool,
     pub templates: Vec<templates::Site>,
+    /// Methods whose generated body runs the block of a macro call, keyed
+    /// by the start of that call. None means the block has several hosts.
+    pub block_hosts: BTreeMap<usize, Option<BlockHost>>,
     #[serde(skip)]
     last_doc: Option<usize>,
     // Keep source order for outlines, with cheap lookups for the owners
@@ -73,6 +76,12 @@ pub struct Index {
     by_mixin: std::sync::OnceLock<PathMap>,
     #[serde(skip)]
     pub fields: PathMap,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlockHost {
+    pub owner: String,
+    pub class: bool,
 }
 
 // Closed files retain only the evidence needed to answer a call.
@@ -1014,10 +1023,16 @@ fn summarize_input<'a>(
             let Some(writes) = conditions::writes(doc, body, expr, budget, false) else {
                 // A block parameter shadows the enclosing method's locals.
                 // Follow its actual receiver, never a same-named outer input.
-                let block = crate::syntax::ancestors(expr)
+                // A nested block can also capture it from a block around it.
+                let (block, params) = crate::syntax::ancestors(expr)
                     .take_while(|n| *n != body)
-                    .find(|n| n.kind() == "block")?;
-                let params = block.child_by_field_name("params")?;
+                    .filter(|n| n.kind() == "block")
+                    .filter_map(|n| Some((n, n.child_by_field_name("params")?)))
+                    .find(|(_, params)| {
+                        crate::syntax::offsets(doc.source(*params), doc.source(expr))
+                            .next()
+                            .is_some()
+                    })?;
                 let names = params
                     .named_children(&mut params.walk())
                     .filter(|n| !n.is_extra())
@@ -1524,20 +1539,26 @@ fn receiver_projection(
         }
         "identifier" => {
             let mut budget = crate::deferred::budget(Limits::INDEX_WRITE_STEPS);
-            let writes = conditions::writes_before(
-                doc,
-                method.child_by_field_name("body")?,
-                expr,
-                &mut budget,
-            )?;
+            let body = method.child_by_field_name("body")?;
+            let writes = conditions::writes_before(doc, body, expr, &mut budget)?;
             if writes.as_slice() == [None] {
                 return summarize_expr(paths, doc, method, expr);
             }
-            // Follow literal initializers without chasing arbitrary local
-            // calls back into this projection.
+            // Follow literal initializers and sends to an argument without
+            // chasing other locals back into this projection.
             let mut arms = Vec::new();
             summarize_writes(paths, doc, method, expr, writes, &mut arms, |rhs| {
-                literal_summary(paths, doc, rhs).map(Summary::Named)
+                if let Some(ty) = literal_summary(paths, doc, rhs) {
+                    return Some(Summary::Named(ty));
+                }
+                projection(paths, doc, rhs, |obj| {
+                    argument_summary(paths, doc, method, doc.source(obj))
+                        .filter(|_| obj.kind() == "identifier")
+                        .filter(|_| {
+                            conditions::writes_before(doc, body, obj, &mut budget)
+                                .is_some_and(|writes| writes.as_slice() == [None])
+                        })
+                })
             })?;
             alternatives(arms)
         }
@@ -2378,7 +2399,8 @@ impl Index {
 
     // Reverse lookup is only needed for an open receiver. Build this after
     // expansion so generated names and visibility are final. Store offsets,
-    // never a second copy of the declarations or their names.
+    // never a second copy of the declarations or their names. Protected
+    // methods are included because access depends on the calling type.
     pub fn instance_methods(&self, name: &str) -> impl Iterator<Item = &Declaration> {
         let ids = self.by_member.get_or_init(|| {
             let mut ids: Vec<_> = self
@@ -2393,7 +2415,6 @@ impl Index {
                         && !d.private
                         && !d.owner().is_empty()
                         && d.macro_scope.is_none()
-                        && !d.protected
                         && d.name != "initialize"
                 })
                 .collect();
@@ -3060,12 +3081,12 @@ end"#;
         let doc = Document::new(&mut crate::parser(), text.into(), 0);
         let mut index = Index::collect(&doc);
         assert_eq!(index.instance_methods("ready").count(), 1);
-        assert_eq!(index.instance_methods("emit").count(), 2);
+        assert_eq!(index.instance_methods("emit").count(), 3);
         assert_eq!(index.instance_methods("em").count(), 0);
         let mut added = index.instance_methods("emit").next().unwrap().clone();
         added.set_owner("Printer");
         index.push(added);
-        assert_eq!(index.instance_methods("emit").count(), 3);
+        assert_eq!(index.instance_methods("emit").count(), 4);
         assert_eq!(index.instance_methods("ready").count(), 1);
     }
 }
