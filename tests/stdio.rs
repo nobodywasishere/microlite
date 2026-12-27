@@ -1956,7 +1956,7 @@ fn registered_watchers_track_shard_install_upgrade_and_removal() {
     let watchers = registration["registerOptions"]["watchers"]
         .as_array()
         .unwrap();
-    for glob in ["**/*.cr", "**/*.ecr", "**/shard.yml"] {
+    for glob in ["**/*.cr", "**/*.ecr", "**/*.jbuilder", "**/shard.yml"] {
         assert!(watchers.iter().any(|w| w["globPattern"] == glob));
     }
     c.frame(&json!({"jsonrpc":"2.0","id":request["id"],"result":null}).to_string());

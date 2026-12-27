@@ -108,7 +108,26 @@ impl<'a> Ctx<'a> {
                         method.parameters.get(*index)?.ty.as_deref()?
                     }
                     Summary::Receiver | Summary::Construct(_) => "self",
-                    _ => return None,
+                    summary => {
+                        // Nothing binds the method's own variables here. An
+                        // input that needs one stays unknown, so only a result
+                        // that doesn't depend on it can come back.
+                        let open = Inputs {
+                            node: None,
+                            dispatch: &Dispatch::default(),
+                            vars: None,
+                            block_result: None,
+                        };
+                        let value =
+                            self.summary_result(target, method, summary, Some(open), budget)?;
+                        if value.name.has_unknown_arm()
+                            || result.as_ref().is_some_and(|old| old != &value)
+                        {
+                            return None;
+                        }
+                        result = Some(value);
+                        continue;
+                    }
                 };
                 if super::forall::mentions(method, ty) {
                     return None;
@@ -167,7 +186,8 @@ impl<'a> Ctx<'a> {
         let base = super::generics::base(&target.name);
         let mut budget = Limits::summary_budget(depth)?;
         for (uri, child) in self.instance_methods_named(&method.name) {
-            if child.owner() == base
+            if child.protected
+                || child.owner() == base
                 || child.is_abstract()
                 || !self.overrides(target, child, method)
                 || !self

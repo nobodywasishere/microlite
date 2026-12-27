@@ -113,7 +113,7 @@ impl Server {
                 Ok(s.with_references(uri, byte, include, protocol::locations))
             },
             "textDocument/hover" => |s, p| s.editor(p, Query::Hover),
-            "textDocument/definition" => |s, p| s.editor(p, Query::Definition),
+            "textDocument/definition" => |s, p| s.definition(p),
             "textDocument/typeDefinition" => |s, p| s.editor(p, Query::TypeDefinition),
             "textDocument/implementation" => |s, p| s.editor(p, Query::Implementation),
             "textDocument/completion" => |s, p| s.editor(p, Query::Completion),
@@ -142,6 +142,17 @@ impl Server {
             .editor_answer(params::editor(method, uri, p)?)
             .map_err(error_code)?;
         Ok(self.render(result))
+    }
+
+    fn definition(&mut self, p: &Value) -> Reply {
+        let uri = uri(p)?;
+        let request = params::editor(Query::Definition, uri, p)?;
+        let cursor = request.range.span.start;
+        let mut answer = self.editor_answer(request).map_err(error_code)?;
+        if let Answer::Locations(items) = &mut answer {
+            self.host.name_locations(uri, cursor, items);
+        }
+        Ok(self.render(answer))
     }
 
     fn cursor<'p>(&mut self, p: &'p Value) -> Reply<Cursor<'p>> {

@@ -11,6 +11,35 @@ pub struct Site {
     pub direct: bool,
 }
 
+/// The template named by a `json.partial!` call in a Jbuilder template, or by
+/// `partial` in its `openapi` block, when the cursor is on the call's name or
+/// on the path.
+pub fn partial_at(doc: &Document, byte: usize) -> Option<&str> {
+    let node = doc
+        .tree
+        .root_node()
+        .named_descendant_for_byte_range(byte, byte)?;
+    let call =
+        crate::syntax::ancestors(node).find(|n| n.child_by_field_name("method").is_some())?;
+    let method = call.child_by_field_name("method")?;
+    match (doc.source(method), call.child_by_field_name("receiver")) {
+        ("partial!", Some(_)) | ("partial", None) => {}
+        _ => return None,
+    }
+    let path = call
+        .child_by_field_name("arguments")?
+        .named_child(0)
+        .filter(|n| n.kind() == "string")?;
+    if ![method, path]
+        .iter()
+        .any(|n| (n.start_byte()..=n.end_byte()).contains(&byte))
+    {
+        return None;
+    }
+    let text = doc.source(path).strip_prefix('"')?.strip_suffix('"')?;
+    (!text.is_empty() && !text.contains(['\\', '\n']) && !text.contains("#{")).then_some(text)
+}
+
 impl Site {
     pub fn possible_generator(text: &str) -> bool {
         // A false positive makes every call to this macro a potential renderer

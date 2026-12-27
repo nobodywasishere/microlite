@@ -86,7 +86,7 @@ impl View {
             &mut crate::parser(),
             &doc.text,
             doc.version,
-            doc.template.is_some(),
+            doc.format(),
             &hidden,
         );
         Some(Self {

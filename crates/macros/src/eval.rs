@@ -459,7 +459,14 @@ impl Eval<'_> {
                 }
                 // Speculative template tracing cannot authorize an execution.
                 if self.indexed.is_some() {
-                    return None;
+                    let filename = super::Inputs::jbuilder(&uri, &argv)?;
+                    if node.parent()?.kind() != "macro_expression" {
+                        return None;
+                    }
+                    self.effects
+                        .renders
+                        .push((self.output.len(), filename.to_owned()));
+                    return Some(Nil);
                 }
                 return inputs.run(uri, argv).map(Id);
             }

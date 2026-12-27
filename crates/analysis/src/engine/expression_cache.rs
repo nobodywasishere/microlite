@@ -263,7 +263,7 @@ fn equal_bytes_with_different_language_modes_need_different_trees() {
     open(&mut s, MAIN, text);
     assert!(s.workspace.open[MAIN].doc.template.is_none());
     s.index_source(MAIN, Some(text), Some("ecr"));
-    assert!(s.workspace.sources[MAIN].template);
+    assert!(s.workspace.sources[MAIN].format.is_template());
     assert_eq!(
         s.workspace.sources[MAIN].candidates("read"),
         [text.find("read").unwrap()]

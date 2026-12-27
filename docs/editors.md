@@ -179,6 +179,8 @@ Microlite is opt-in for both Crystal and ECR. To try it, merge this example into
 }
 ```
 
+For `.jbuilder` templates, add `"file_types": { "Crystal": ["jbuilder"] }`.
+
 This replaces the default servers for each language. If you use ameba-ls for linting, list it alongside Microlite with `["microlite", "ameba-ls"]`.
 
 The extension looks for `microlite` on `$PATH` and runs it with `--stdio`. If it can't find the executable, it downloads the latest release on Apple silicon Macs, Linux (x64 and arm64), and Windows (x64). If you're offline, it can reuse a cached release.

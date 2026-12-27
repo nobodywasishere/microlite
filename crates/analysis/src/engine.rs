@@ -14,6 +14,7 @@ pub use queries::{Answer, Editor, Query, Range};
 mod references;
 mod requires;
 mod revisions;
+use microlite_syntax::ecr::Format;
 use revisions::{ChangeSet, Memo, Revisions, TypeMemo, TypeMemos};
 mod search;
 pub use references::{FileEdits, Rename};
@@ -134,7 +135,7 @@ impl Workspace {
     fn matches_disk(&self, uri: &str, doc: &Document) -> bool {
         self.sources
             .get(uri)
-            .is_some_and(|s| s.template == doc.template.is_some() && s.text == doc.text)
+            .is_some_and(|s| s.format == doc.format() && s.text == doc.text)
     }
 
     fn index(&self, path: &str) -> Option<(&str, &Index)> {
@@ -312,24 +313,34 @@ impl AnalysisHost {
         self.snapshot().is_template(uri)
     }
 
-    fn parse_as_template(&self, uri: &str, language: Option<&str>, text: &str) -> bool {
+    fn source_format(&self, uri: &str, language: Option<&str>, text: &str) -> Format {
+        // The suffix wins, since editors often map .jbuilder to Crystal.
+        if uri.ends_with(".jbuilder") || language == Some("jbuilder") {
+            return Format::Jbuilder;
+        }
         if uri.ends_with(".ecr") || matches!(language, Some("html.ecr" | "ecr")) {
-            return true;
+            return Format::Ecr;
         }
         // Editors can explicitly open a linked template as Crystal. Avoid
         // treating markup inside a Crystal string as a template instead.
         if uri.ends_with(".cr") || !text.contains("<%") {
-            return false;
+            return Format::Crystal;
         }
         let path = percent_encoding::percent_decode_str(uri).decode_utf8_lossy();
-        self.program_files(uri, true, &mut SearchGraphs::default())
+        let rendered = self
+            .program_files(uri, true, &mut SearchGraphs::default())
             .into_iter()
             .any(|(source, index)| {
                 index
                     .templates
                     .iter()
                     .any(|site| site.direct(source, &path))
-            })
+            });
+        if rendered {
+            Format::Ecr
+        } else {
+            Format::Crystal
+        }
     }
 
     pub(crate) fn index(&self, uri: &str) -> Option<&Index> {
@@ -439,6 +450,9 @@ impl AnalysisHost {
     // Lookup uses the first require of each file. Reversing that order
     // visits shared dependencies too late for some consumers. Schedule
     // expansion on DFS exit, leaving declaration and lookup IDs intact.
+    // Like Crystal, load the prelude first and then follow each file's
+    // requires in source order. A file can use macros from an earlier
+    // sibling import without requiring it again.
     fn macro_order(&self, uri: &str, files: &Scope<'_>, cached: Option<&str>) -> Vec<usize> {
         let project = Project::find(&self.programs.projects, uri);
         let mut unseen: HashMap<_, _> = files
@@ -449,7 +463,22 @@ impl AnalysisHost {
             .collect();
         let mut order = Vec::with_capacity(unseen.len());
         let mut pending = Vec::new();
-        for root in (0..files.len()).rev() {
+        let sdk = self.workspace.stdlib_root.as_deref();
+        let prelude = sdk.map(|root| format!("{root}prelude.cr"));
+        let mut roots: Vec<_> = (0..files.len()).collect();
+        roots.sort_by_key(|&i| {
+            let path = files[i].0;
+            if prelude.as_deref() == Some(path) {
+                0
+            } else if sdk.is_some_and(|root| path.starts_with(root)) {
+                1
+            } else if self.is_template(path) {
+                3
+            } else {
+                2
+            }
+        });
+        for root in roots {
             pending.push((root, false));
             while let Some((i, exit)) = pending.pop() {
                 if exit {
@@ -461,6 +490,7 @@ impl AnalysisHost {
                     continue;
                 }
                 pending.push((i, true));
+                let first = pending.len();
                 let selected = self.input_imports(path, index);
                 for name in selected
                     .as_deref()
@@ -472,6 +502,7 @@ impl AnalysisHost {
                         }
                     }
                 }
+                pending[first..].reverse();
             }
         }
         order

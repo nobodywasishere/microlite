@@ -1,4 +1,8 @@
-use super::{ancestors, ecr::Template, in_text, word};
+use super::{
+    ancestors,
+    ecr::{Format, Template},
+    in_text, word,
+};
 use std::sync::OnceLock;
 use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
@@ -143,7 +147,7 @@ impl Document {
         parser: &mut Parser,
         original: &str,
         version: i64,
-        template: bool,
+        format: Format,
         hidden: &[std::ops::Range<usize>],
     ) -> Self {
         // Leave line breaks and every byte offset in place. Restore the
@@ -157,11 +161,7 @@ impl Document {
             }
         }
         let text = String::from_utf8(bytes).expect("validated guard boundaries");
-        let mut selected = if template {
-            Self::new_ecr(parser, text, version)
-        } else {
-            Self::new(parser, text, version)
-        };
+        let mut selected = Self::parse(parser, text, version, format);
         if !hidden.is_empty() {
             original.clone_into(&mut selected.text);
             selected.hidden = hidden.into();
@@ -195,6 +195,30 @@ impl Document {
             doc.text = source;
         }
         doc
+    }
+
+    pub fn parse(parser: &mut Parser, text: String, version: i64, format: Format) -> Self {
+        match format {
+            Format::Crystal => Self::new(parser, text, version),
+            Format::Ecr => Self::new_ecr(parser, text, version),
+            Format::Jbuilder => {
+                let template = Template::jbuilder(&text);
+                let mut doc = Self::new(parser, text, version);
+                doc.template = Some(template);
+                doc
+            }
+        }
+    }
+
+    pub fn format(&self) -> Format {
+        self.template
+            .as_ref()
+            .map_or(Format::Crystal, Template::format)
+    }
+
+    /// Crystal sits between ECR tags. A Jbuilder template has none.
+    pub fn has_markup(&self) -> bool {
+        self.format() == Format::Ecr
     }
 
     pub fn new_ecr(parser: &mut Parser, text: String, version: i64) -> Self {
@@ -241,7 +265,7 @@ impl Document {
         if let Some(template) = &self.template {
             // A delimiter edit can change the meaning of the rest of the file.
             // Diff the two Crystal projections and retain only the original text.
-            let next = Template::new(&text);
+            let next = template.update(&text);
             let crystal = next.crystal(&text);
             self.text = template.crystal(&self.text);
             if self.text != crystal {

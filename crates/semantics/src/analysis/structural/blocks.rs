@@ -22,7 +22,7 @@ impl<'a> Ctx<'a> {
         }
         let nil = self.paths.member("Nil");
         let mut methods = self.lookup(&nil, &self.call_name(expr, call.method), true);
-        methods.retain(|(_, d)| !d.protected && self.accepts_operation(&call, d));
+        methods.retain(|(_, d)| self.accepts_operation(&call, d));
         if !methods
             .iter()
             .all(|(_, d)| matches!(d.block_inputs, BlockInputs::Unused))
@@ -135,7 +135,7 @@ impl<'a> Ctx<'a> {
                 .all(|arm| self.supports_send(arm, call, name, depth));
         }
         let mut methods = self.lookup(receiver, name, true);
-        methods.retain(|(_, d)| !d.protected && self.accepts_operation(call, d));
+        methods.retain(|(_, d)| self.accepts_operation(call, d));
         if methods.is_empty() {
             return false;
         }
@@ -196,7 +196,7 @@ impl<'a> Ctx<'a> {
         for owner in matches {
             let recv = self.paths.member(owner);
             let mut methods = self.lookup(&recv, &req.name, true);
-            methods.retain(|(_, d)| !d.protected && self.accepts_operation(&req.call, d));
+            methods.retain(|(_, d)| self.accepts_operation(&req.call, d));
             // Every candidate must find the same defining owner. Ordinary
             // overload resolution can then rank its signatures as usual.
             if methods.is_empty() {

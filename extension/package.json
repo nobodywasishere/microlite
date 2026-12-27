@@ -63,7 +63,7 @@
       }
     },
     "languages": [
-      { "id": "crystal", "aliases": ["Crystal", "crystal"], "extensions": [".cr"], "configuration": "./language-configuration.json", "firstLine": "^#!.*\\bcrystal\\b" },
+      { "id": "crystal", "aliases": ["Crystal", "crystal"], "extensions": [".cr", ".jbuilder"], "configuration": "./language-configuration.json", "firstLine": "^#!.*\\bcrystal\\b" },
       { "id": "html.ecr", "aliases": ["ECR", "Embedded Crystal"], "extensions": [".ecr"], "configuration": "./ecr-language-configuration.json" },
       { "id": "slang", "aliases": ["Slang"], "extensions": [".slang"], "configuration": "./slang-language-configuration.json" }
     ],

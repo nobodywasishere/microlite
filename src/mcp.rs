@@ -105,7 +105,7 @@ fn tools() -> Value {
     let mut tools: Vec<_> = TOOLS.iter().map(|(name, method, cursor, description)| {
         let mut schema = json!({
             "type":"object", "additionalProperties":false, "required":["path"],
-            "properties":{"path":{"type":"string","description":"Workspace-relative .cr or .ecr source path"}}
+            "properties":{"path":{"type":"string","description":"Workspace-relative .cr, .ecr or .jbuilder source path"}}
         });
         if *name=="workspace_status" {schema["required"]=json!([]);}
         if *cursor {
@@ -340,7 +340,8 @@ impl Project {
 
 fn resolve(root: &Path, relative: &str) -> io::Result<PathBuf> {
     let mut path = root.to_owned();
-    let invalid = || io::Error::other("Expected a regular .cr or .ecr file within this workspace");
+    let invalid =
+        || io::Error::other("Expected a regular .cr, .ecr or .jbuilder file within this workspace");
     for component in Path::new(relative).components() {
         match component {
             Component::CurDir => continue,

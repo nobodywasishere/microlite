@@ -391,10 +391,9 @@ impl AnalysisHost {
                         }
                         full = if new_name.is_none() && !guarded {
                             self.workspace.sources[uri].document(&mut parser)
-                        } else if self.is_template(uri) {
-                            Document::new_ecr(&mut parser, text.to_owned(), 0)
                         } else {
-                            Document::new(&mut parser, text.to_owned(), 0)
+                            let format = self.workspace.sources[uri].format;
+                            Document::parse(&mut parser, text.to_owned(), 0, format)
                         };
                         selected = if new_name.is_none() && guarded {
                             crate::world::View::select(self.target(uri), &full)

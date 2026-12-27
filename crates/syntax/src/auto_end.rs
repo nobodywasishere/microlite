@@ -7,7 +7,7 @@ use super::{
 use tree_sitter::{InputEdit, Node, Point, Tree};
 
 pub fn edit(doc: &Document, byte: usize, unit: &str) -> Option<TextEdit> {
-    if doc.template.is_some() || !doc.tree.root_node().has_error() {
+    if doc.has_markup() || !doc.tree.root_node().has_error() {
         return None;
     }
     let lines = doc.line_starts();
