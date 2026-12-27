@@ -11,7 +11,8 @@ mod parameters;
 pub use parameters::{HintLabel, InlayHint, SignatureHelp, inlay_hints, signature_help};
 mod navigation;
 pub use navigation::{
-    Highlight, Location, definition, implementation, reference_highlights, type_definition,
+    Highlight, Location, definition, generated_name, implementation, reference_highlights,
+    type_definition,
 };
 mod completion;
 pub use completion::{Completion, CompletionKind, completion};
