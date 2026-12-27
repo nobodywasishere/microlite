@@ -59,6 +59,9 @@ pub struct Index {
     pub template_origins: Vec<String>,
     pub guarded_templates: bool,
     pub templates: Vec<templates::Site>,
+    /// Methods whose generated body runs the block of a macro call, keyed
+    /// by the start of that call. None means the block has several hosts.
+    pub block_hosts: BTreeMap<usize, Option<BlockHost>>,
     #[serde(skip)]
     last_doc: Option<usize>,
     // Keep source order for outlines, with cheap lookups for the owners
@@ -73,6 +76,12 @@ pub struct Index {
     by_mixin: std::sync::OnceLock<PathMap>,
     #[serde(skip)]
     pub fields: PathMap,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlockHost {
+    pub owner: String,
+    pub class: bool,
 }
 
 // Closed files retain only the evidence needed to answer a call.

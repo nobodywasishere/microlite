@@ -397,6 +397,9 @@ impl Index {
             }
             refreshed.push(d);
         }
+        for (start, host) in std::mem::take(&mut self.block_hosts) {
+            refreshed.block_hosts.insert(anchors.get(&start)?.0, host);
+        }
         // A fragment can mix a module into a physical type. The caller
         // already checked that source declarations and macro inputs match.
         for &(i, j) in pairs {
@@ -510,6 +513,50 @@ impl Index {
             SourceMap::Invocation(span),
             super::MacroOrigin::Compiler,
         )
+    }
+
+    /// Find the method in this fragment that contains the caller's block.
+    /// Generated text keeps the block's source, so one exact copy inside a
+    /// def is enough. Repeated text cannot be told apart and has no host.
+    pub fn block_host(&self, source: &str, block: &str) -> Option<super::BlockHost> {
+        let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '@' | '?' | '!');
+        let mut copies = source.match_indices(block).map(|(at, _)| at).filter(|&at| {
+            !(block.starts_with(word) && source[..at].ends_with(word)
+                || block.ends_with(word) && source[at + block.len()..].starts_with(word))
+        });
+        let at = copies.next()?;
+        if copies.next().is_some() {
+            return None;
+        }
+        let line = source[..at].rfind('\n').map_or(0, |n| n + 1);
+        let position = (
+            source[..at].matches('\n').count(),
+            source[line..at].encode_utf16().count(),
+        );
+        let key = |p: crate::document::Position| (p.line, p.character);
+        self.declarations
+            .iter()
+            .find(|d| {
+                d.kind == DeclarationKind::Method
+                    && d.macro_scope.is_none()
+                    && key(d.selection.end) <= position
+                    && position < key(d.range.end)
+            })
+            .map(|d| super::BlockHost {
+                owner: d.owner().to_owned(),
+                class: d.class_method,
+            })
+    }
+
+    pub fn host_block(&mut self, start: usize, host: super::BlockHost) {
+        self.block_hosts
+            .entry(start)
+            .and_modify(|old| {
+                if old.as_ref() != Some(&host) {
+                    *old = None;
+                }
+            })
+            .or_insert(Some(host));
     }
 
     pub fn merge_fragment(

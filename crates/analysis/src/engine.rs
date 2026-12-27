@@ -439,6 +439,9 @@ impl AnalysisHost {
     // Lookup uses the first require of each file. Reversing that order
     // visits shared dependencies too late for some consumers. Schedule
     // expansion on DFS exit, leaving declaration and lookup IDs intact.
+    // Like Crystal, load the prelude first and then follow each file's
+    // requires in source order. A file can use macros from an earlier
+    // sibling import without requiring it again.
     fn macro_order(&self, uri: &str, files: &Scope<'_>, cached: Option<&str>) -> Vec<usize> {
         let project = Project::find(&self.programs.projects, uri);
         let mut unseen: HashMap<_, _> = files
@@ -449,7 +452,22 @@ impl AnalysisHost {
             .collect();
         let mut order = Vec::with_capacity(unseen.len());
         let mut pending = Vec::new();
-        for root in (0..files.len()).rev() {
+        let sdk = self.workspace.stdlib_root.as_deref();
+        let prelude = sdk.map(|root| format!("{root}prelude.cr"));
+        let mut roots: Vec<_> = (0..files.len()).collect();
+        roots.sort_by_key(|&i| {
+            let path = files[i].0;
+            if prelude.as_deref() == Some(path) {
+                0
+            } else if sdk.is_some_and(|root| path.starts_with(root)) {
+                1
+            } else if self.is_template(path) {
+                3
+            } else {
+                2
+            }
+        });
+        for root in roots {
             pending.push((root, false));
             while let Some((i, exit)) = pending.pop() {
                 if exit {
@@ -461,6 +479,7 @@ impl AnalysisHost {
                     continue;
                 }
                 pending.push((i, true));
+                let first = pending.len();
                 let selected = self.input_imports(path, index);
                 for name in selected
                     .as_deref()
@@ -472,6 +491,7 @@ impl AnalysisHost {
                         }
                     }
                 }
+                pending[first..].reverse();
             }
         }
         order

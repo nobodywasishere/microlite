@@ -27,6 +27,7 @@ impl Index {
             || self.template_origins != next.template_origins
             || self.guarded_templates != next.guarded_templates
             || self.templates.len() != next.templates.len()
+            || !self.block_hosts.values().eq(next.block_hosts.values())
         {
             return Changes::All;
         }

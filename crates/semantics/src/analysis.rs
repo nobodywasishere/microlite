@@ -1594,6 +1594,11 @@ impl<'a> Ctx<'a> {
                         .iter()
                         .find(|(uri, _)| *uri == self.uri)?
                         .1;
+                    if let Some(host) = index.block_hosts.get(&full.start_byte()) {
+                        let host = host.as_ref()?;
+                        name = host.owner.clone();
+                        return Some(host.class);
+                    }
                     index.methods.get(&name)?.iter().find_map(|&i| {
                         let d = &index.declarations[i];
                         (d.generated
