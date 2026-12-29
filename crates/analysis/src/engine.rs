@@ -71,6 +71,7 @@ struct ExpansionState {
     inputs: Mutex<inputs::Cache>,
     expansions: expansions::Expansions,
     live: crate::macros::Live,
+    used_host: bool,
     program: pool::ProgramId,
     root: Option<pool::Root>,
     live_uri: Option<String>,
@@ -538,6 +539,7 @@ impl AnalysisHost {
             root: self.macros.root.take(),
             live: std::mem::take(&mut self.macros.live),
             sdk: self.macros.sdk.clone(),
+            used_host: self.macros.used_host,
             complete: true,
         };
         self.macros.program = self.programs.next_id.next();
@@ -572,6 +574,7 @@ impl AnalysisHost {
         };
         self.macros.root = program.root;
         self.macros.live = program.live;
+        self.macros.used_host = program.used_host;
         self.macros.sdk = program.sdk;
         self.macros.displaced_live = None;
         self.invalidate(ChangeSet::Switched);
@@ -628,7 +631,7 @@ impl AnalysisHost {
                 // Only an edited SDK can be replayed, and no parked program
                 // survives such an edit. A shared one has nothing to offer.
                 let mut unused = Default::default();
-                let Some(mut graph) = self.cached_expansion(
+                let Some((mut graph, _)) = self.cached_expansion(
                     cache.as_mut().zip(sdk_key),
                     std::sync::Arc::get_mut(&mut outgoing).unwrap_or(&mut unused),
                     &files,
@@ -673,7 +676,7 @@ impl AnalysisHost {
         let key = cache
             .as_ref()
             .and_then(|_| self.graph_key(uri, &files, &order, Some(sdk_key?)));
-        let Some(mut graph) = self.cached_expansion(
+        let Some((mut graph, used_host)) = self.cached_expansion(
             cache.as_mut().zip(key),
             &mut previous_live,
             &files,
@@ -691,6 +694,7 @@ impl AnalysisHost {
         }
         let root = self.root_of(uri, &files);
         self.macros.live = graph;
+        self.macros.used_host = used_host;
         self.macros.root = root;
         if let Some(cache) = cache {
             *self.programs.graph_snapshot.get_mut().unwrap() = Some(graph_cache::GraphSnapshot {

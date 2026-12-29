@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Changes {
-    /// Only positions, non-type documentation or macro call sites changed.
+    /// Only positions, unattached comments or macro call sites changed.
     None,
     /// These member declarations changed, as (owner, qualified path, name).
     Members(BTreeSet<(String, String, String)>),
@@ -127,9 +127,9 @@ fn same_declaration(a: &Declaration, b: &Declaration) -> bool {
         && a.literal_enum == b.literal_enum
         && a.signature == b.signature
         && a.nodoc == b.nodoc
-        // Inline macros can read type docs without participating in the
-        // declaration expansion graph. Invalidate their inferred types too.
-        && (!a.is_type() || a.documentation == b.documentation)
+        // Inline macros can read type, method and field docs outside the
+        // declaration expansion graph. Their types depend on all members.
+        && a.documentation == b.documentation
         && a.yields == b.yields
         && same_block_inputs(&a.block_inputs, &b.block_inputs)
         && a.block_inputs_limited == b.block_inputs_limited
@@ -207,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn positions_and_comments_are_not_observable_but_members_and_types_are() {
+    fn declaration_changes_are_observable_but_spacing_and_unattached_comments_are_not() {
         let base = "class Item < Base\n  def read(a)\n    a + 1\n  end\n\n  def write; end\nend";
         assert_eq!(changes(base, base), Changes::None);
         assert_eq!(changes(base, &format!("# notes\n\n{base}")), Changes::None);
@@ -228,6 +228,13 @@ mod tests {
                     .collect(),
             )
         };
+        let documented = "class Item\n  # Read\n  def read; end\n  # Field\n  @value : Int32\nend";
+        assert_eq!(changes(base, &format!("# Item\n{base}")), Changes::All);
+        for (comment, name) in [("# Read", "read"), ("# Field", "@value")] {
+            let edited = documented.replace(comment, "# Updated");
+            assert_eq!(changes(documented, &edited), names(&[name]));
+            assert_eq!(changes(&edited, documented), names(&[name]));
+        }
         // A body edit is observable through the method's summary only.
         assert_eq!(
             changes(base, &base.replace("a + 1", "a + 2")),

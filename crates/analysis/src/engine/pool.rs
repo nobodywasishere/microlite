@@ -30,6 +30,8 @@ pub(super) struct Expanded {
     pub root: Option<Root>,
     pub live: Live,
     pub sdk: Arc<Live>,
+    // An active program may have observed inputs unavailable to navigation.
+    pub used_host: bool,
     // False if a macro asked for a host input that was withheld.
     pub complete: bool,
 }
@@ -40,7 +42,9 @@ impl Expanded {
             // Retire the old type memos. A named program with a replay can
             // still reuse its SDK and untouched files on the next navigation.
             self.id = None;
-            return self.root.is_some() && self.live.pending_replay();
+            // Never combine a file expanded with real inputs and one
+            // expanded with Withheld, even if the result stays partial.
+            return !self.used_host && self.root.is_some() && self.live.pending_replay();
         }
         self.live.share_file(uri, base);
         true
@@ -310,6 +314,35 @@ mod tests {
         assert!(parked.id.is_none());
         s.change_text(SHARED, 3, source);
         assert_eq!(hover(&mut s, "1"), "answer : Int32");
+    }
+
+    #[test]
+    fn active_replay_keeps_host_reads_through_a_program_switch() {
+        let shared = r#"{% if file_exists?("src/shared.cr") %}class Extra; end{% end %}"#;
+        let mut s = workspace(&["other"], shared);
+        let uri = root("main");
+        let source = "require \"./shared\"\n{% if true %}def old_name; end{% end %}";
+        s.test_open(&uri, 1, source);
+        s.prepare_live(&uri).unwrap();
+        s.change_text(&uri, 2, &source.replace("old_name", "new_name"));
+        assert!(s.macros.live.pending_replay());
+        s.prepare_live(&uri).unwrap();
+        s.prepare_live(&root("other")).unwrap();
+        s.prepare_live(&uri).unwrap();
+        let extra = |live: &Live| {
+            live.get(SHARED)
+                .is_some_and(|(_, index)| index.constants.contains_key("Extra"))
+        };
+        assert!(extra(&s.macros.live));
+
+        // The same edit now needs a secondary expansion with no real inputs.
+        s.prepare_live(&root("other")).unwrap();
+        s.change_text(&uri, 3, source);
+        let alternate = s
+            .alternate(SHARED, &uri, &mut SearchGraphs::default())
+            .unwrap();
+        assert!(!alternate.complete);
+        assert!(!extra(&alternate.live));
     }
 
     #[test]

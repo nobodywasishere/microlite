@@ -886,9 +886,12 @@ impl Live {
             && pairs.iter().all(|&(i, j)| i == j);
         if self.replay.is_none() && same
             && let Some(anchors) = anchors(old, next, &self.macro_names, &self.location_macros, &pairs)
-            // Hygienic names embed invocation offsets. Body edits can
-            // reuse them when every expansion starts at the same byte.
-            && (!self.position_sensitive.contains(uri) || anchors.iter().all(|(&old, &(new, _, _))| old == new))
+            // Hygienic names depend on the byte offset. Generated macro
+            // definitions can also read the line of the outer invocation.
+            && (!self.position_sensitive.contains(uri)
+                || anchors.iter().all(|(&old, &(new, a, b))| {
+                    old == new && a.start_line() == b.start_line()
+                }))
         {
             if self.indexes.get_mut(uri).is_none_or(|overlay| {
                 Arc::make_mut(overlay)
@@ -1315,8 +1318,9 @@ impl Live {
                 file.incomplete = true;
                 continue;
             }
-            // Hygienic temporary names include the invocation byte offset.
-            if source.contains("__microlite_macro_") {
+            // A nested expansion can emit a line-sensitive macro or hook
+            // even when the original site's code has no location reads.
+            if source.contains("__microlite_macro_") || source.contains("__LINE__") {
                 live.position_sensitive.insert(uri.into());
             }
             let local = !owner.is_empty() && !escapes_owner(&source);

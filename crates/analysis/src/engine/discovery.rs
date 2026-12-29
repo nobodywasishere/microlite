@@ -507,7 +507,7 @@ impl AnalysisHost {
                         .filter_map(|(path, _)| self.base_index(path))
                         .collect();
                     let order = self.macro_order(uri, &raw, None);
-                    let mut graph = self.cached_expansion(
+                    let (mut graph, _) = self.cached_expansion(
                         snapshot.as_deref_mut().zip(sdk_key),
                         &mut Live::default(),
                         &raw,
@@ -547,6 +547,7 @@ impl AnalysisHost {
                         root: Some(root),
                         live,
                         sdk,
+                        used_host: false,
                         complete,
                     });
                 }
@@ -582,6 +583,7 @@ impl AnalysisHost {
             root: Some(root),
             live,
             sdk,
+            used_host: false,
             complete,
         })
     }

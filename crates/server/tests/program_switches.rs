@@ -256,3 +256,161 @@ fn switching_programs_matches_a_fresh_server_after_every_edit() {
         replay(seed, steps);
     }
 }
+
+const A: &str = "file:///app/src/a.cr";
+const B: &str = "file:///app/src/b.cr";
+const SHARED: &str = "file:///app/src/shared.cr";
+
+fn workspace(files: &[(&str, &str)], overlay: Option<(&str, &str)>) -> Server {
+    let mut s = Server::default();
+    rpc(
+        &mut s,
+        "initialize",
+        json!({"workspaceFolders":[{"uri":ROOT}]}),
+    );
+    for &(uri, src) in files {
+        s.index_source(uri, Some(src), None);
+    }
+    for &(uri, src) in files {
+        let text = overlay
+            .filter(|(u, _)| *u == uri)
+            .map_or(src, |(_, text)| text);
+        open(&mut s, uri, text, 1);
+    }
+    s
+}
+
+fn edit(s: &mut Server, uri: &str, text: &str, version: u32) {
+    rpc(
+        s,
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}),
+    );
+}
+
+fn query(s: &mut Server, feature: &str, uri: &str, line: usize, character: usize) -> Value {
+    rpc(
+        s,
+        &format!("textDocument/{feature}"),
+        json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}),
+    )
+}
+
+fn hover(s: &mut Server, uri: &str, line: usize) -> Value {
+    query(s, "hover", uri, line, 2)["contents"]["value"].clone()
+}
+
+#[test]
+fn type_comment_preserves_the_evaluated_rhs_of_a_macro_begin_constant() {
+    let src = r#"# Old docs
+module Test
+  {% begin %}
+    {% value = 42 %}
+    FOO = {{ value }}
+  {% end %}
+end
+answer = Test::FOO
+answer"#;
+    let after = src.replace("Old docs", "New docs");
+    let files = [(A, src)];
+    let mut warm = workspace(&files, None);
+    assert_eq!(hover(&mut warm, A, 8), "answer : Int32");
+    let mut fresh = workspace(&files, Some((A, &after)));
+    assert_eq!(hover(&mut fresh, A, 8), "answer : Int32");
+    edit(&mut warm, A, &after, 2);
+    assert_eq!(hover(&mut warm, A, 8), "answer : Int32");
+    edit(&mut warm, A, src, 3);
+    assert_eq!(hover(&mut warm, A, 8), "answer : Int32");
+}
+
+fn member_docs(member: &str, reader: &str) {
+    // The file provides macros, but only a member comment changes.
+    let shared = format!("macro unrelated; 1; end\nclass Example\n  # 1\n  {member}\nend\n");
+    let after = shared.replace("# 1", "# true");
+    let a = format!("require \"./shared\"\nanswer = {{{{ {reader}.id }}}}\nanswer");
+    let b = "require \"./shared\"\nanswer = :second\nanswer";
+    let files = [(SHARED, shared.as_str()), (A, a.as_str()), (B, b)];
+    let mut warm = workspace(&files, None);
+    assert_eq!(hover(&mut warm, A, 2), "answer : Int32");
+    assert_eq!(hover(&mut warm, B, 2), "answer : Symbol");
+    edit(&mut warm, SHARED, &after, 2);
+    let mut fresh = workspace(&files, Some((SHARED, &after)));
+    assert_eq!(hover(&mut fresh, A, 2), "answer : Bool");
+    assert_eq!(hover(&mut warm, A, 2), hover(&mut fresh, A, 2));
+}
+
+#[test]
+fn parked_program_rereads_method_docs_in_an_inline_macro() {
+    member_docs("def value; end", "Example.methods.first.doc");
+}
+
+#[test]
+fn parked_program_rereads_field_docs_in_an_inline_macro() {
+    member_docs("@value : Int32", "Example.instance_vars.first.doc");
+}
+
+#[test]
+fn moving_a_generated_finished_hook_updates_its_line_dependent_method() {
+    let src = r#"macro install
+  macro finished
+    def self.line_\{{ __LINE__ }}; true; end
+  end
+end
+module App
+  {% if true %}install{% end %}
+end
+App.line_8
+App.line_9
+"#;
+    let after = src.replace("module App", "# docs\nmodule App");
+    // Count definitions for the old and new generated names respectively.
+    let defs = |s: &mut Server, line| {
+        [line, line + 1].map(|i| query(s, "definition", A, i, 6).as_array().unwrap().len())
+    };
+    // Replacing seven spaces by "# docs" plus a newline moves the hook
+    // to a different line without changing its byte offset.
+    for padding in ["", "       "] {
+        let before = src.replace("module App", &format!("{padding}module App"));
+        let files = [(A, before.as_str())];
+        let mut warm = workspace(&files, None);
+        assert_eq!(defs(&mut warm, 8), [1, 0]);
+        edit(&mut warm, A, &after, 2);
+        let mut fresh = workspace(&files, Some((A, &after)));
+        assert_eq!(defs(&mut fresh, 9), [0, 1]);
+        assert_eq!(defs(&mut warm, 9), defs(&mut fresh, 9));
+    }
+}
+
+#[test]
+fn alternate_replay_never_mixes_real_and_withheld_inputs() {
+    let shared = r#"class State
+  {% if file_exists?("src/flag.cr") %}def first; end{% end %}
+end
+Phantom.new"#;
+    let b = r#"require "./shared"
+class State
+  {% if file_exists?("src/flag.cr") %}def second; end{% end %}
+end
+{% if State.has_method?(:first) && !State.has_method?(:second) %}
+  class Phantom; end
+{% end %}
+{% if true %}class OldName; end{% end %}"#;
+    let after = b.replace("OldName", "NewName");
+    let files = [
+        (SHARED, shared),
+        (A, "require \"./shared\""),
+        (B, b),
+        ("file:///app/src/flag.cr", "# exists"),
+    ];
+    let mut warm = workspace(&files, None);
+    // Activate B with both guards satisfied, then park it by switching to A.
+    hover(&mut warm, B, 1);
+    hover(&mut warm, A, 0);
+    // Re-expand just B through navigation from shared.cr. An expansion
+    // using the same inputs for both files can never define Phantom.
+    edit(&mut warm, B, &after, 2);
+    let mut fresh = workspace(&files, Some((B, &after)));
+    let defs = |s: &mut Server| query(s, "definition", SHARED, 3, 1);
+    assert_eq!(defs(&mut fresh), json!([]));
+    assert_eq!(defs(&mut warm), json!([]));
+}
