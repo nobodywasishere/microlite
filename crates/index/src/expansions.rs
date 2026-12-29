@@ -325,6 +325,18 @@ impl Index {
         unobserved: impl Fn(usize, &Declaration, &Declaration) -> bool,
         hidden: impl Fn(&Declaration) -> bool,
     ) -> Option<Vec<(usize, usize)>> {
+        self.macro_declaration_pairs_with_docs(next, unobserved, hidden, |_| true)
+    }
+
+    /// Type documentation can change independently of every other property.
+    /// A live graph knows which types were inspected, including empty docs.
+    pub fn macro_declaration_pairs_with_docs(
+        &self,
+        next: &Self,
+        unobserved: impl Fn(usize, &Declaration, &Declaration) -> bool,
+        hidden: impl Fn(&Declaration) -> bool,
+        reads_type_doc: impl Fn(&Declaration) -> bool,
+    ) -> Option<Vec<(usize, usize)>> {
         let same = |i, a: &Declaration, b: &Declaration| {
             a.kind == b.kind
                 && a.owner() == b.owner()
@@ -333,7 +345,7 @@ impl Index {
                     && a.signature == b.signature
                     && a.accepts_block() == b.accepts_block())
                     || (a.kind == DeclarationKind::Method && !a.generated && unobserved(i, a, b)))
-                && a.documentation == b.documentation
+                && (a.documentation == b.documentation || (a.is_type() && !reads_type_doc(a)))
                 && a.nodoc == b.nodoc
                 && a.generated == b.generated
                 && a.private == b.private

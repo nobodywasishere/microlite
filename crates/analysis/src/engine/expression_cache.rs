@@ -93,6 +93,20 @@ fn sdk_additions_only_rebuild_expansions_when_the_import_graph_changes() {
 }
 
 #[test]
+fn inline_macros_read_updated_docs_even_when_the_graph_is_reused() {
+    let mut server = AnalysisHost::default();
+    open(&mut server, LIB, "# 1\nclass Example; end");
+    open(
+        &mut server,
+        MAIN,
+        "require \"./lib\"\nanswer = {{ Example.doc.id }}\nanswer",
+    );
+    assert_eq!(hover(&mut server), "answer : Int32");
+    server.change_text(LIB, 2, "# true\nclass Example; end");
+    assert_eq!(hover(&mut server), "answer : Bool");
+}
+
+#[test]
 fn replay_rechecks_raw_method_bodies_and_locations_in_dependencies() {
     let mut s = AnalysisHost::default();
     s.setup(json!({"workspaceFolders":[{"uri":"file:///app","microlite":{"entrypoints":[{"path":"main.cr"}]}}]}));

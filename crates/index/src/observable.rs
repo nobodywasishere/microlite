@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Changes {
-    /// Only positions, documentation or macro call sites changed.
+    /// Only positions, non-type documentation or macro call sites changed.
     None,
     /// These member declarations changed, as (owner, qualified path, name).
     Members(BTreeSet<(String, String, String)>),
@@ -127,6 +127,9 @@ fn same_declaration(a: &Declaration, b: &Declaration) -> bool {
         && a.literal_enum == b.literal_enum
         && a.signature == b.signature
         && a.nodoc == b.nodoc
+        // Inline macros can read type docs without participating in the
+        // declaration expansion graph. Invalidate their inferred types too.
+        && (!a.is_type() || a.documentation == b.documentation)
         && a.yields == b.yields
         && same_block_inputs(&a.block_inputs, &b.block_inputs)
         && a.block_inputs_limited == b.block_inputs_limited

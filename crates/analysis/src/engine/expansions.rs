@@ -104,6 +104,12 @@ impl AnalysisHost {
                 .edited_providers
                 .insert(uri.into(), project.root.clone());
         }
+        // Without compiler snapshots, changing a provider's dirty state
+        // cannot hide or restore any expansions. The live graphs already
+        // checked the actual macro edit in refresh_pool.
+        if self.macros.expansions.files.is_empty() {
+            return;
+        }
         if was_edited != self.macros.expansions.edited_providers.contains_key(uri)
             || self.macros.expansions.files.contains_key(uri)
         {

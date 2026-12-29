@@ -24,6 +24,7 @@ pub(super) struct Reads {
     pub methods: HashSet<(usize, usize)>,
     pub method_names: HashSet<String>,
     pub method_tables: HashSet<String>,
+    pub type_docs: HashSet<String>,
 }
 
 // Narrow lookups to files that can contribute a declaration. Macros may
@@ -1125,10 +1126,18 @@ impl Context<'_> {
             let text = match recv {
                 Documented(_, comment) => Some(comment.as_str()),
                 Method(f, i) | Field(f, i) => self.declaration(*f, *i)?.documentation.as_deref(),
-                Type(ty) => self
-                    .definitions(base(ty))
-                    .find(|d| d.is_type())
-                    .and_then(|d| d.documentation.as_deref()),
+                Type(ty) => {
+                    let path = base(ty);
+                    // Record the read even when the type has no comment yet.
+                    if let Some(owners) = self.owners
+                        && let Some(reads) = owners.reads.lock().unwrap().as_mut()
+                    {
+                        reads.type_docs.insert(path.to_owned());
+                    }
+                    self.definitions(path)
+                        .find(|d| d.is_type())
+                        .and_then(|d| d.documentation.as_deref())
+                }
                 _ => None,
             }
             .unwrap_or_default();

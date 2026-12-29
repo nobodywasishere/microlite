@@ -558,7 +558,12 @@ impl AnalysisHost {
             root: &root.0,
             origin: uri,
         };
-        let mut live = Live::default().try_recollect_cached(
+        let replay = self.programs.pool.lock().unwrap().take_replay(&root, &sdk);
+        // Reused files may have requested inputs that the replay never asks
+        // for again. Never promote a partial expansion to an active program.
+        let complete = replay.as_ref().is_none_or(|p| p.complete);
+        let mut previous = replay.map(|p| p.live).unwrap_or_default();
+        let mut live = previous.try_recollect_cached(
             &expanded,
             target,
             Some(inputs),
@@ -566,7 +571,7 @@ impl AnalysisHost {
             &|| self.cancelled(),
             entry.as_mut().map(|(cache, _)| &mut cache.fragments),
         )?;
-        let complete = !withheld.asked();
+        let complete = complete && !withheld.asked();
         if let Some((cache, key)) = entry {
             live.record(cache, if complete { key } else { partial(key) });
         } else {
