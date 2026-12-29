@@ -154,6 +154,18 @@ fn same_restriction(a: Option<&str>, b: Option<&str>) -> bool {
 }
 
 impl Declaration {
+    // Keep the physical name and spans, but use the initializer evaluated
+    // with the bindings of the enclosing macro begin.
+    fn take_expanded_initializer(&mut self, expanded: &mut Self, paths: &crate::types::Interner) {
+        if let Some(value) = expanded.saved.as_mut().and_then(|s| s.value.take()) {
+            self.rebind(paths);
+            expanded.rebind(paths);
+            self.saved.get_or_insert_default().value = Some(value);
+            self.ty = expanded.ty.take();
+            self.summary_limited = expanded.summary_limited;
+        }
+    }
+
     fn mentions_field(&self, doc: &Document, name: &str) -> bool {
         if self.backing_field().as_deref() == Some(name) {
             return true;
@@ -325,6 +337,18 @@ impl Index {
         unobserved: impl Fn(usize, &Declaration, &Declaration) -> bool,
         hidden: impl Fn(&Declaration) -> bool,
     ) -> Option<Vec<(usize, usize)>> {
+        self.macro_declaration_pairs_with_docs(next, unobserved, hidden, |_| true)
+    }
+
+    /// Type documentation can change independently of every other property.
+    /// A live graph knows which types were inspected, including empty docs.
+    pub fn macro_declaration_pairs_with_docs(
+        &self,
+        next: &Self,
+        unobserved: impl Fn(usize, &Declaration, &Declaration) -> bool,
+        hidden: impl Fn(&Declaration) -> bool,
+        reads_type_doc: impl Fn(&Declaration) -> bool,
+    ) -> Option<Vec<(usize, usize)>> {
         let same = |i, a: &Declaration, b: &Declaration| {
             a.kind == b.kind
                 && a.owner() == b.owner()
@@ -333,7 +357,7 @@ impl Index {
                     && a.signature == b.signature
                     && a.accepts_block() == b.accepts_block())
                     || (a.kind == DeclarationKind::Method && !a.generated && unobserved(i, a, b)))
-                && a.documentation == b.documentation
+                && (a.documentation == b.documentation || (a.is_type() && !reads_type_doc(a)))
                 && a.nodoc == b.nodoc
                 && a.generated == b.generated
                 && a.private == b.private
@@ -409,6 +433,14 @@ impl Index {
             if d.is_type() {
                 old.rebind(&refreshed.paths);
                 d.ancestors = old.ancestors.take();
+            } else if d.kind == DeclarationKind::Constant
+                && (d.initializer() != old.initializer()
+                    || d.ty != old.ty
+                    || d.summary_limited != old.summary_limited)
+            {
+                // Paired source constants already matched. Only expansion
+                // could have changed the initializer in the old overlay.
+                d.take_expanded_initializer(old, &refreshed.paths);
             }
             if d.macro_origin == Some(super::MacroOrigin::Provisional) {
                 d.macro_origin = old.macro_origin;
@@ -551,16 +583,8 @@ impl Index {
                     old.macro_origin = Some(origin);
                     confirmed = true;
                 }
-                // A verbatim name can already be indexed inside a macro
-                // begin. Its RHS still needs the bindings of the whole site.
-                if d.kind == DeclarationKind::Constant
-                    && site.contains(&old.start)
-                    && let Some(value) = d.saved.as_mut().and_then(|s| s.value.take())
-                {
-                    old.rebind(&self.paths);
-                    old.saved.get_or_insert_default().value = Some(value);
-                    old.ty = d.ty.take();
-                    old.summary_limited = d.summary_limited;
+                if d.kind == DeclarationKind::Constant && site.contains(&old.start) {
+                    old.take_expanded_initializer(&mut d, &self.paths);
                 }
                 // A reopening or a more complete expansion of an indexed
                 // type can add ancestors without adding a second symbol.

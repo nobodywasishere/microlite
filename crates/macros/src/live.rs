@@ -657,6 +657,7 @@ pub struct Live {
     macro_names: HashSet<String>,
     // Enumerated method tables and owners with method_added hooks.
     method_tables: HashSet<String>,
+    type_docs: HashSet<String>,
     location_macros: HashSet<String>,
     paths: Vec<String>,
     #[serde(skip)]
@@ -682,6 +683,9 @@ impl Live {
         if !seen.insert(std::ptr::from_ref(self).addr()) {
             return 0;
         }
+        if let Some(replay) = &self.replay {
+            return replay.graph.weight(seen);
+        }
         let files: usize = self
             .indexes
             .values()
@@ -699,7 +703,7 @@ impl Live {
                     + e.emitted_methods.len()
             })
             .sum();
-        files + (self.owners.len() + self.paths.len() + effects) * ENTRY
+        files + (self.owners.len() + self.paths.len() + self.type_docs.len() + effects) * ENTRY
     }
 
     /// Programs without a startup snapshot still share common expansions.
@@ -850,7 +854,7 @@ impl Live {
                     && !e.field_owners.contains(d.owner())
             })
         };
-        let pairs = old.macro_declaration_pairs(
+        let pairs = old.macro_declaration_pairs_with_docs(
             next,
             |i, a, b| {
                 // Physical declarations are visible even to earlier files.
@@ -872,6 +876,7 @@ impl Live {
                         .all(|e| !e.method_names.contains(&old) && !e.method_names.contains(&new))
             },
             hidden,
+            |d| graph.type_docs.contains(&d.qualified()),
         );
         let same = pairs.is_some();
         let pairs = pairs.unwrap_or_default();
@@ -881,9 +886,12 @@ impl Live {
             && pairs.iter().all(|&(i, j)| i == j);
         if self.replay.is_none() && same
             && let Some(anchors) = anchors(old, next, &self.macro_names, &self.location_macros, &pairs)
-            // Hygienic names embed invocation offsets. Body edits can
-            // reuse them when every expansion starts at the same byte.
-            && (!self.position_sensitive.contains(uri) || anchors.iter().all(|(&old, &(new, _, _))| old == new))
+            // Hygienic names depend on the byte offset. Generated macro
+            // definitions can also read the line of the outer invocation.
+            && (!self.position_sensitive.contains(uri)
+                || anchors.iter().all(|(&old, &(new, a, b))| {
+                    old == new && a.start_line() == b.start_line()
+                }))
         {
             if self.indexes.get_mut(uri).is_none_or(|overlay| {
                 Arc::make_mut(overlay)
@@ -940,6 +948,11 @@ impl Live {
         }
         self.replay = None;
         Some(std::mem::take(self))
+    }
+
+    /// A displaced graph can supply a replay, but cannot answer queries yet.
+    pub fn pending_replay(&self) -> bool {
+        self.replay.is_some()
     }
 
     /// Files in the require order used by the owner table, including files
@@ -1139,7 +1152,14 @@ impl Live {
                     let after = overlays[last].as_ref().unwrap_or(source);
                     if old.graph.effects[last].finished
                         || live.effects[last].finished
-                        || !before.same_macro_declarations(after)
+                        || before
+                            .macro_declaration_pairs_with_docs(
+                                after,
+                                |_, _, _| false,
+                                |_| false,
+                                |d| old.graph.type_docs.contains(&d.qualified()),
+                            )
+                            .is_none()
                         || !same_definition_lines(before, after)
                     {
                         replay = None;
@@ -1254,6 +1274,7 @@ impl Live {
             file.methods.extend(reads.methods);
             file.method_names.extend(reads.method_names);
             live.method_tables.extend(reads.method_tables);
+            live.type_docs.extend(reads.type_docs);
             let Some((source, origin)) = output else {
                 continue;
             };
@@ -1297,8 +1318,9 @@ impl Live {
                 file.incomplete = true;
                 continue;
             }
-            // Hygienic temporary names include the invocation byte offset.
-            if source.contains("__microlite_macro_") {
+            // A nested expansion can emit a line-sensitive macro or hook
+            // even when the original site's code has no location reads.
+            if source.contains("__microlite_macro_") || source.contains("__LINE__") {
                 live.position_sensitive.insert(uri.into());
             }
             let local = !owner.is_empty() && !escapes_owner(&source);
@@ -1439,6 +1461,7 @@ impl Live {
         {
             live.location_macros = old.graph.location_macros;
             live.method_tables.extend(old.graph.method_tables);
+            live.type_docs.extend(old.graph.type_docs);
             for i in reused_files {
                 live.effects[i] = std::mem::take(&mut old.graph.effects[i]);
                 if let Some(saved) = old.graph.indexes.remove(files[i].0) {
@@ -2556,6 +2579,57 @@ end"#;
             let next = index(&format!("\n{source}"));
             assert!(!live.refresh("source", &old, &next), "{source}");
         }
+    }
+
+    #[test]
+    fn unobserved_type_docs_refresh_the_source_and_rebase_generated_declarations() {
+        let source = "module Example\n  {% if true %}def made; end{% end %}\nend";
+        let old = index(source);
+        let next = index(&format!("# New docs\n{source}"));
+        let mut live = collect(&old);
+        assert!(live.refresh("source", &old, &next));
+        let updated = live.get("source").unwrap().1;
+        assert_eq!(
+            updated.declarations[0].documentation.as_deref(),
+            Some("New docs")
+        );
+        assert_eq!(updated.declarations.last().unwrap().range.start_line(), 2);
+        assert!(live.refresh("source", &next, &old));
+        assert!(!live.refresh("source", &old, &index(&format!("# :nodoc:\n{source}"))));
+    }
+
+    #[test]
+    fn reading_even_an_empty_type_doc_invalidates_other_files_on_change() {
+        let old = index("class Example; end");
+        let next = index("# Updated\nclass Example; end");
+        for accessor in ["doc", "doc_comment"] {
+            let consumer = index(&format!(
+                "{{% if Example.{accessor} != \"\" %}}def made; end{{% end %}}"
+            ));
+            for (before, after) in [(&old, &next), (&next, &old)] {
+                let mut live =
+                    Live::collect(&[("main", &consumer), ("dep", before)], &DEFAULT_TARGET);
+                assert!(!live.refresh("dep", before, after), "{accessor}");
+                assert!(!live.pending_replay());
+            }
+        }
+    }
+
+    #[test]
+    fn replay_preserves_type_doc_reads_in_untouched_files() {
+        let dep = index("class Example; end");
+        let reader = index("{% if Example.doc == \"\" %}def empty; end{% end %}");
+        let first = index("{% if true %}def old; end{% end %}");
+        let next = index("{% if true %}def new; end{% end %}");
+        let mut live = Live::collect(
+            &[("main", &first), ("reader", &reader), ("dep", &dep)],
+            &DEFAULT_TARGET,
+        );
+        assert!(!live.refresh("main", &first, &next));
+        assert!(live.pending_replay());
+        let files = [("main", &next), ("reader", &reader), ("dep", &dep)];
+        let mut live = live.recollect_with(&files, &DEFAULT_TARGET, None, vec![2, 1, 0]);
+        assert!(!live.refresh("dep", &dep, &index("# Added\nclass Example; end")));
     }
 
     #[test]

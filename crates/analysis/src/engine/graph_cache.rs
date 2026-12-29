@@ -73,32 +73,37 @@ impl AnalysisHost {
 
     pub(super) fn cached_expansion(
         &self,
-        entry: Option<(&mut IndexCache, u64)>,
+        mut entry: Option<(&mut IndexCache, u64)>,
         previous: &mut Live,
         files: &Scope<'_>,
         target: &crate::target::Target,
         inputs: Option<Inputs<'_>>,
         order: Vec<usize>,
-    ) -> Option<Live> {
-        let Some((cache, key)) = entry else {
-            return previous.try_recollect_with(files, target, inputs, order, &|| self.cancelled());
-        };
-        if let Some(graph) = Live::restore(cache, key, files, target, &order) {
+    ) -> Option<(Live, bool)> {
+        if let Some((cache, key)) = &mut entry
+            && let Some(graph) = Live::restore(cache, *key, files, target, &order)
+        {
             profile::expansion("restored", files.first().map_or("", |f| f.0));
-            return Some(graph);
+            return Some((graph, false));
         }
-        self.macros.inputs.lock().unwrap().accessed = false;
+        // Reused files can still depend on earlier host reads. SDK
+        // collections have no host and never touch the project trace.
+        if inputs.is_some() {
+            self.macros.inputs.lock().unwrap().accessed =
+                previous.pending_replay() && self.macros.used_host;
+        }
         let mut graph = previous.try_recollect_cached(
             files,
             target,
             inputs,
             order,
             &|| self.cancelled(),
-            Some(&mut cache.fragments),
+            entry.as_mut().map(|(cache, _)| &mut cache.fragments),
         )?;
-        if !self.macros.inputs.lock().unwrap().accessed {
+        let used_host = inputs.is_some() && self.macros.inputs.lock().unwrap().accessed;
+        if !used_host && let Some((cache, key)) = entry {
             graph.record(cache, key);
         }
-        Some(graph)
+        Some((graph, used_host))
     }
 }

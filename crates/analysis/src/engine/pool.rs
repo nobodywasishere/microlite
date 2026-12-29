@@ -30,6 +30,8 @@ pub(super) struct Expanded {
     pub root: Option<Root>,
     pub live: Live,
     pub sdk: Arc<Live>,
+    // An active program may have observed inputs unavailable to navigation.
+    pub used_host: bool,
     // False if a macro asked for a host input that was withheld.
     pub complete: bool,
 }
@@ -37,7 +39,12 @@ pub(super) struct Expanded {
 impl Expanded {
     fn refresh(&mut self, uri: &str, old: &Index, next: &Index, base: &Live) -> bool {
         if !self.live.refresh(uri, old, next) {
-            return false;
+            // Retire the old type memos. A named program with a replay can
+            // still reuse its SDK and untouched files on the next navigation.
+            self.id = None;
+            // Never combine a file expanded with real inputs and one
+            // expanded with Withheld, even if the result stays partial.
+            return !self.used_host && self.root.is_some() && self.live.pending_replay();
         }
         self.live.share_file(uri, base);
         true
@@ -69,16 +76,31 @@ impl Pool {
     pub const PROGRAMS: usize = 32;
 
     pub fn find(&mut self, root: &Root) -> Option<Arc<Expanded>> {
-        let i = self.0.iter().position(|p| p.root.as_ref() == Some(root))?;
+        let i = self
+            .0
+            .iter()
+            .position(|p| p.root.as_ref() == Some(root) && !p.live.pending_replay())?;
         let program = self.0.remove(i)?;
         self.0.push_front(program.clone());
         Some(program)
     }
 
+    /// Consume the unpublished graph only after selecting the SDK. A
+    /// different SDK can change what even an untouched file expands to.
+    pub fn take_replay(&mut self, root: &Root, sdk: &Arc<Live>) -> Option<Expanded> {
+        let i = self.0.iter().position(|p| {
+            p.root.as_ref() == Some(root) && p.live.pending_replay() && Arc::ptr_eq(&p.sdk, sdk)
+        })?;
+        Arc::into_inner(self.0.remove(i)?)
+    }
+
     /// Take a program out to make it active. Only an expansion that never
     /// missed a host input can replace a fresh one.
     pub fn activate(&mut self, matches: impl Fn(&Expanded) -> bool) -> Option<Expanded> {
-        let i = self.0.iter().position(|p| p.complete && matches(p))?;
+        let i = self
+            .0
+            .iter()
+            .position(|p| p.complete && !p.live.pending_replay() && matches(p))?;
         Arc::into_inner(self.0.remove(i)?)
     }
 
@@ -258,6 +280,101 @@ mod tests {
             let pool = s.programs.pool.get_mut().unwrap();
             assert_eq!(pool.iter().next().unwrap().complete, reusable);
             assert_eq!(pool.activate(|_| true).is_some(), reusable);
+        }
+    }
+
+    #[test]
+    fn shifting_a_macro_definition_does_not_discard_unaffected_programs() {
+        let source = "module Shared\n  private macro detect; 1; end\nend";
+        let mut s = workspace(&["1", "true"], source);
+        s.test_open(SHARED, 1, source);
+        assert_eq!(hover(&mut s, "1"), "answer : Int32");
+        let first = s.macros.program;
+        assert_eq!(hover(&mut s, "true"), "answer : Bool");
+        s.change_text(SHARED, 2, &format!("# Docs\n{source}"));
+        s.change_text(SHARED, 3, source);
+        assert_eq!(hover(&mut s, "1"), "answer : Int32");
+        assert_eq!(s.macros.program, first);
+    }
+
+    #[test]
+    fn a_parked_program_pending_replay_retires_its_types() {
+        let source = "{% if true %}class Shared; end{% end %}";
+        let mut s = workspace(&["1", "true"], source);
+        s.test_open(SHARED, 1, source);
+        assert_eq!(hover(&mut s, "1"), "answer : Int32");
+        assert_eq!(hover(&mut s, "true"), "answer : Bool");
+        assert!(s.memo.types.get(&root("1")).is_some());
+
+        s.change_text(SHARED, 2, &format!("\n{source}"));
+        assert!(s.memo.types.get(&root("1")).is_none());
+        let pool = s.programs.pool.get_mut().unwrap();
+        let parked = pool.iter().next().unwrap();
+        assert!(parked.live.pending_replay());
+        assert!(parked.id.is_none());
+        s.change_text(SHARED, 3, source);
+        assert_eq!(hover(&mut s, "1"), "answer : Int32");
+    }
+
+    #[test]
+    fn active_replay_keeps_host_reads_through_a_program_switch() {
+        let shared = r#"{% if file_exists?("src/shared.cr") %}class Extra; end{% end %}"#;
+        let mut s = workspace(&["other"], shared);
+        let uri = root("main");
+        let source = "require \"./shared\"\n{% if true %}def old_name; end{% end %}";
+        s.test_open(&uri, 1, source);
+        s.prepare_live(&uri).unwrap();
+        s.change_text(&uri, 2, &source.replace("old_name", "new_name"));
+        assert!(s.macros.live.pending_replay());
+        s.prepare_live(&uri).unwrap();
+        s.prepare_live(&root("other")).unwrap();
+        s.prepare_live(&uri).unwrap();
+        let extra = |live: &Live| {
+            live.get(SHARED)
+                .is_some_and(|(_, index)| index.constants.contains_key("Extra"))
+        };
+        assert!(extra(&s.macros.live));
+
+        // The same edit now needs a secondary expansion with no real inputs.
+        s.prepare_live(&root("other")).unwrap();
+        s.change_text(&uri, 3, source);
+        let alternate = s
+            .alternate(SHARED, &uri, &mut SearchGraphs::default())
+            .unwrap();
+        assert!(!alternate.complete);
+        assert!(!extra(&alternate.live));
+    }
+
+    #[test]
+    fn pending_alternates_replay_before_lookup_and_keep_withheld_inputs_partial() {
+        let uri = root("main");
+        let source = "require \"./shared\"\n{% if true %}def old_name; end{% end %}";
+        let read = "{% if read_file?(\"x\") %}class Extra; end{% end %}";
+        for (shared, complete) in [("class Shared; end", true), (read, false)] {
+            let mut s = workspace(&[], shared);
+            s.test_open(&uri, 1, source);
+            let alternate = |s: &AnalysisHost| {
+                s.alternate(SHARED, &uri, &mut SearchGraphs::default())
+                    .unwrap()
+            };
+            let old = alternate(&s);
+            let key = old.root.clone().unwrap();
+            assert_eq!(old.complete, complete);
+            drop(old);
+
+            s.change_text(&uri, 2, &source.replace("old_name", "new_name"));
+            let pool = s.programs.pool.get_mut().unwrap();
+            let pending = pool.iter().next().unwrap();
+            assert!(pending.live.pending_replay());
+            assert!(pending.live.weight(&mut HashSet::new()) > 0);
+            assert!(pool.find(&key).is_none());
+            assert!(pool.activate(|_| true).is_none());
+
+            let updated = alternate(&s);
+            assert_eq!(updated.complete, complete);
+            let index = updated.live.get(&uri).unwrap().1;
+            assert!(index.declarations.iter().any(|d| d.name == "new_name"));
+            assert!(!index.declarations.iter().any(|d| d.name == "old_name"));
         }
     }
 
